@@ -1,10 +1,10 @@
-# Contributing
+# 開発への参加
 
-Light PTP is an experimental library. Issues and focused pull requests are welcome.
+Light PTPは試作段階のライブラリです。不具合報告や提案はIssueへ、変更は目的を絞ったプルリクエストでお寄せください。
 
-## Local checks
+## ローカルでの確認
 
-Use the .NET SDK selected by `global.json`:
+`global.json`で指定された.NET SDKを使います。
 
 ```sh
 dotnet build LightPtp.sln -c Release
@@ -12,20 +12,20 @@ dotnet run --project tests/LightPtp.Tests -c Release --no-build
 dotnet pack src/LightPtp -c Release -o artifacts/packages
 ```
 
-The tests are a console program; `dotnet test` does not execute them. For networking changes, also run a host and probe on separate machines if available. Keep physical-network results separate from simulations and loopback checks.
+テストはコンソールプログラムのため、`dotnet test`では実行されません。通信に関する変更では、可能であれば別々のPCでホストとプローブを実行してください。実ネットワークの測定結果は、シミュレーションやループバックの結果と区別して記録します。
 
-## Changes
+## 変更時の方針
 
-- Keep the shared core compatible with .NET Standard 2.1 and C# 8. Unity-specific code belongs in the sample or a separate adapter.
-- Update the protocol document and version when making incompatible packet-format changes.
-- Preserve monotonic readings within a host session, explicitly handle new sessions, and distinguish clock quality from connection state.
-- Add tests for changed behavior, especially timestamp math, invalid traffic, lifecycle, and recovery.
-- Describe what changed, why, the checks run, and remaining limitations in the pull request.
+- 共有コアは.NET Standard 2.1とC# 8との互換性を保ちます。Unity固有のコードはサンプルまたは別のアダプターに置きます。
+- パケット形式に互換性のない変更を加える場合は、通信仕様書とプロトコルのバージョンを更新します。
+- 同じホストセッション内で読み出し時刻が戻らないようにし、新しいセッションへの切り替えを明示的に扱います。時計の精度と通信状態は区別します。
+- 動作を変更した場合は、その動作を確認するテストを追加します。特に時刻計算、不正な通信、起動・停止、障害からの復旧を確認してください。
+- プルリクエストには変更内容、理由、実行した確認、残っている制約を書きます。
 
-## Reporting measurements
+## 測定結果の報告
 
-Include the OS/runtime, topology, wired/Wi-Fi connections, duration, workload, and exact commit. Report whether the measurement has an independent time reference. A low RTT or small model correction is not evidence of an equivalent synchronization error bound.
+OS・ランタイム、ネットワーク構成、有線・Wi-Fiの別、測定時間、負荷条件、対象のコミットを記載してください。独立した時間基準を使ったかどうかも明記します。往復遅延（RTT）やモデルの補正量が小さくても、それと同じ値以内に同期誤差が収まることの証明にはなりません。
 
-Raw probe logs include machine names and wall-clock timestamps. Remove identifying details before sharing. Keep credentials, private network configuration, generated executables, and raw field logs out of commits.
+プローブの生ログには機器名や日時が含まれます。共有する前に識別につながる情報を削除してください。認証情報、非公開のネットワーク設定、生成した実行ファイル、実機試験の生ログはコミットに含めないでください。
 
-Contributions are provided under this repository's MIT license. If adding a dependency, document its license and redistribution requirements.
+このリポジトリへの貢献にはMITライセンスが適用されます。依存ライブラリを追加する場合は、そのライセンスと再配布の条件を記載してください。

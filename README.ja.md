@@ -1,6 +1,8 @@
 # Light PTP（仮称）
 
-[English README](README.md) · [MITライセンス](LICENSE)
+[![ビルドとテスト](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml/badge.svg)](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml)
+
+[English README](README.en.md) · [MITライセンス原文](LICENSE) · [ライセンス参考訳](docs/license-ja.md)
 
 LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。初期実装 v0.1.0。
 
@@ -8,11 +10,22 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 
 **試作段階です。LTC／MTCの入出力と再生タイムラインの配信は未実装です。** 現在はホスト基準の共通時計を提供します。LTC同期より高精度であるという比較検証は行っていません。
 
+## 主な機能
+
+- 外部の実行時ライブラリに依存しない純C#のコア。Meta SPTPのラッパーではありません。
+- 明示的に指定した1台のホストに、複数のクライアントがそれぞれ同期。
+- 48バイトの要求と48バイトの応答によるUDP時刻交換。
+- 時刻差・周波数差の推定、遅延の大きい測定の除外、段階的な位相補正。
+- 同期状態の取得と、セッションIDによるホスト再起動の検出。
+- コンソールサンプル、JSONL測定ツール、Unity UPMパッケージ。
+
 ## すぐ試す
 
-.NET 8 SDKを用意して、リポジトリ直下で実行します。`global.json` は8.0.415以降の8.0 SDKを選択します。
+.NET 8 SDKを用意して、リポジトリを取得します。`global.json` は8.0.415以降の8.0 SDKを選択します。
 
 ```powershell
+git clone https://github.com/faio1230/light-ptp.git
+cd light-ptp
 dotnet build LightPtp.sln -c Release
 dotnet run --project tests/LightPtp.Tests -c Release --no-build
 ```
@@ -33,6 +46,8 @@ dotnet run --project samples/LightPtp.Console -c Release --no-build -- client 19
 
 ## C#から使う
 
+`src/LightPtp/LightPtp.csproj`をプロジェクトから参照するか、後述の手順でローカルのNuGetパッケージを作成して使います。
+
 ```csharp
 using System.Net;
 using LightPtp;
@@ -40,6 +55,8 @@ using LightPtp;
 // ホスト側。Nowはホストインスタンス作成からの経過秒。
 using var host = LightPtpHost.Start(new IPEndPoint(IPAddress.Any, 45880));
 double hostSeconds = host.Now;
+// アプリの動作中はホストを維持します。
+// 終了時は host.Dispose(); await host.Completion; で終了を確認します。
 ```
 
 ```csharp
@@ -54,7 +71,8 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 await client.WaitForSyncAsync(timeout.Token);
 
 // 時刻とセッションを一緒に読む。ホスト再起動をまたぐ処理ではこちらを使用。
-if (client.Clock.TryRead(out double seconds, out ClockStatus status))
+if (client.Clock.TryRead(out double seconds, out ClockStatus status)
+    && status.State == SyncState.Synchronized)
 {
     Console.WriteLine($"{status.SessionId:x16}: {seconds:F6}s / {status.State}");
 }
@@ -64,6 +82,8 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 ```
 
 `clock.Now`も使えます。同期前・ホスト再起動後の再取得中は`InvalidOperationException`、破棄後は`ObjectDisposedException`になります。`TryRead`ならこれらの状態でfalseを返します。`WaitForSyncAsync`のキャンセルは待機のみを中断し、クライアントの停止は`Dispose`で行います。ホスト・クライアントとも`Completion`に通信処理の致命的な例外を伝えます。
+
+`TryRead`は`Holdover`中も時刻を返せます。最近の測定に基づく時刻が必要な処理では、上の例のように状態も確認してください。
 
 ## 時計の意味と状態
 
@@ -78,6 +98,8 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 
 `RoundTripSeconds`は最後に採用した通信の往復遅延、`FrequencyCorrectionPpm`は推定した周波数補正、`PhaseCorrectionSeconds`はモデルが要求する位相補正量です。これらは実測の同期誤差やその上限ではありません。`AcceptedSamples` / `RejectedSamples`は時計モデルへ渡った測定の累計で、無応答・形式不正・ID不一致はこの棄却数に含みません。
 
+<a id="unity"></a>
+
 ## Unityへ導入
 
 Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1にします。Package Managerの「Add package from disk」で`packages/com.lightptp.core/package.json`を選択してください。コアにUnity APIへの依存はありません。
@@ -88,7 +110,7 @@ Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1に�
 https://github.com/faio1230/light-ptp.git?path=/packages/com.lightptp.core
 ```
 
-Package Managerから「Shared Clock」サンプルをインポートし、`SharedClockExample`をGameObjectに追加します。
+Package Managerから「共通時計」サンプルをインポートし、`SharedClockExample`をGameObjectに追加します。
 
 1. ホストでは`Run As Host`を有効にします。
 2. クライアントでは`Host Address`にホストのLAN内IPv4を指定します。
@@ -105,6 +127,8 @@ dotnet run --project samples/LightPtp.Probe -c Release --no-build -- 192.168.1.1
 ```
 
 ホスト名も指定できます。JSON Linesで状態・採用RTT・モデル補正量を記録し、最後に初回同期時間、Holdover時間、採用RTTのp50/p95/p99などを出力します。終了コード0は一度以上同期、2は同期できず終了、1は実行エラーです。
+
+終了コード0は、測定中に一度も同期が途切れなかったという意味ではありません。初回同期までの待ち時間も指定した実行時間に含まれます。
 
 30分の測定をファイルに保存し、コンソールには5秒ごとの進捗だけを表示する場合:
 
@@ -140,6 +164,8 @@ UDPを採用し、同じ要求の再送はせず、次の測定を行います�
 - [変更履歴](CHANGELOG.md)
 
 テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LightPtp.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LightPtp -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
+
+CIではWindows・macOS・Linuxでビルド、テスト、パッケージ作成を行います。ループバックでのCI実行は、実ネットワークやUnity実機の検証を代替するものではありません。
 
 ## 参考
 

@@ -1,37 +1,39 @@
-# Two Wi-Fi clients, one shared host
+# Wi-Fiクライアント2台と共通ホストの30分試験
 
-Date: 2026-11-30. One wired Windows PC acted as the host; two Windows laptops connected as Wi-Fi clients. Synchronization used direct LAN addresses. Both clients followed the same host session.
+実施日：2026年11月30日。有線接続のWindows PC1台をホストとし、WindowsノートPC2台をWi-Fiクライアントとして接続しました。同期にはLAN内のアドレスを直接使用し、両クライアントは同じホストセッションを参照しました。
 
-This report is anonymized. Raw logs and machine-specific configuration remain local and are not distributed with the source.
+本報告の機器情報は匿名化しています。生ログと機器固有の設定はローカルに保管し、ソースコードには同梱していません。
 
-## Observations
+## 観測結果
 
-| Metric | Client A | Client B |
+| 指標 | クライアントA | クライアントB |
 |---|---:|---:|
-| Probe runtime | 1800.043s | 1800.061s |
-| Time until first synchronization | 178.564s | 134.092s |
-| Time in synchronized state | 1621.475s (27m 1s) | 1665.965s (27m 46s) |
-| Holdover transitions | 0 | 0 |
-| Host session changes | 0 | 0 |
-| Backward clock readings observed | 0 | 0 |
-| Accepted measurements | 6351 | 6551 |
-| Measurements rejected by the model | 58 | 29 |
-| Accepted RTT p50 | 1.907ms | 1.619ms |
-| Accepted RTT p95 | 2.391ms | 1.983ms |
-| Accepted RTT p99 | 5.024ms | 2.712ms |
-| Maximum accepted RTT | 11.311ms | 10.846ms |
-| Maximum age of last accepted measurement | 2.380s | 1.580s |
-| Maximum model phase correction | 0.077ms | 0.080ms |
-| Final estimated frequency correction | +10.077ppm | +8.981ppm |
+| プローブの実行時間 | 1800.043秒 | 1800.061秒 |
+| 初回同期までの時間 | 178.564秒 | 134.092秒 |
+| 同期済み状態の時間 | 1621.475秒（27分1秒） | 1665.965秒（27分46秒） |
+| Holdoverへの移行回数 | 0 | 0 |
+| ホストセッションの変更回数 | 0 | 0 |
+| 読み出し時刻の逆行の観測回数 | 0 | 0 |
+| 採用した測定数 | 6351 | 6551 |
+| モデルが棄却した測定数 | 58 | 29 |
+| 採用RTTのp50 | 1.907ms | 1.619ms |
+| 採用RTTのp95 | 2.391ms | 1.983ms |
+| 採用RTTのp99 | 5.024ms | 2.712ms |
+| 採用RTTの最大値 | 11.311ms | 10.846ms |
+| 最後の採用測定からの経過時間の最大値 | 2.380秒 | 1.580秒 |
+| モデルの位相補正量の最大値 | 0.077ms | 0.080ms |
+| 終了時の推定周波数補正 | +10.077ppm | +8.981ppm |
 
-Initial acquisition delays include time spent enabling the host firewall rule. Both clients began synchronizing almost simultaneously after traffic was allowed. These are 30-minute probe runs, not full 30-minute runs in the synchronized state.
+RTTは往復遅延です。p50は中央値、p95・p99はそれぞれ測定値の95%・99%が収まる値を示します。
 
-There were gaps of up to 2.380s and 1.580s between accepted observations, below the default three-second holdover threshold. Backward-reading checks used samples taken roughly every 100ms. Specific application workloads and their timing were not recorded, so this is not a controlled Unity/load benchmark.
+初回同期までの時間には、ホスト側のファイアウォール規則を有効にするまでの待ち時間が含まれます。通信を許可した後、両クライアントはほぼ同時に同期を開始しました。プローブは30分間実行しましたが、同期済み状態での連続運転は約27分間です。
 
-## What this does and does not show
+採用測定が途絶えた時間の最大値はそれぞれ2.380秒と1.580秒で、既定のHoldover判定しきい値である3秒未満でした。時刻の逆行は約100msごとの読み出しで確認しました。具体的なアプリケーション負荷とその発生時刻は記録していないため、負荷条件を管理したUnityのベンチマークではありません。
 
-The implementation maintained the synchronized state in this setup for roughly 27 minutes. It did not independently measure the clients' actual clock offset from the host or from each other.
+## 結果から分かることと限界
 
-In particular, **a model correction below 0.08ms does not establish accuracy within 0.08ms**. Unequal forward/reverse delays can bias the estimate. Rejection counts cover responses passed to the clock model, not total packet loss; timeouts and malformed/unmatched responses are excluded.
+今回の構成では約27分間、同期済み状態を維持できました。一方、ホストと各クライアントの間、またはクライアント同士の間の実際の時計のずれは、独立した手段では測定していません。
 
-The test host was stopped after the completed logs were collected. Repeat with controlled workloads and an independent timing reference before drawing conclusions about an application's output synchronization.
+特に、**モデルの補正量が0.08ms以下でも、同期誤差が0.08ms以内であることを示すわけではありません。** 往路と復路の遅延が異なると、推定に偏りが生じます。また、棄却数は時計モデルへ渡された応答のうち棄却された数であり、パケット損失の総数ではありません。タイムアウト、不正形式の応答、要求と一致しない応答は含みません。
+
+完了したログを回収した後、試験用ホストを停止しました。アプリケーションの出力同期を評価するには、負荷条件を揃え、独立した時間基準を使って追加の測定を行う必要があります。

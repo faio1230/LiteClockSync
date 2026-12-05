@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Version>0.1.0</Version>
-    <Description>Application clocks synchronized to a LAN host.</Description>
+    <Description>LAN内のホストを基準に、アプリケーションで共通の時間軸を使うための時刻同期ライブラリ。</Description>
     <Authors>FAIO</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>PACKAGE-README.md</PackageReadmeFile>

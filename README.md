@@ -1,73 +1,63 @@
-# Light PTP
+# Light PTP（仮称）
 
-[![Build and test](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml/badge.svg)](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![ビルドとテスト](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml/badge.svg)](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml)
 
-**A lightweight, pure C# clock synchronization library for applications on a LAN.**
+[English README](README.en.md) · [MITライセンス原文](LICENSE) · [ライセンス参考訳](docs/license-ja.md)
 
-[日本語 README](README.ja.md)
+LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。初期実装 v0.1.0。
 
-Light PTP gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
+純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。PTP・NTPの時刻交換の考え方を参考にした独自方式で、IEEE 1588・Meta SPTPとは通信互換性がありません。
 
-The name is provisional. This is an **experimental 0.1.0 implementation**, inspired by PTP and NTP timestamp exchange. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
+**試作段階です。LTC／MTCの入出力と再生タイムラインの配信は未実装です。** 現在はホスト基準の共通時計を提供します。LTC同期より高精度であるという比較検証は行っていません。
 
-## Features and scope
+## 主な機能
 
-- Pure C# core targeting **.NET Standard 2.1**, with no third-party runtime dependencies.
-- One explicitly configured host and multiple independent clients.
-- Two 48-byte UDP packets per exchange: one request and one response.
-- Offset estimation, high-delay sample rejection, frequency estimation, and gradual phase correction.
-- Acquisition, synchronized, holdover, and stopped states.
-- Host session IDs to detect restarts and timeline resets.
-- Console examples, a JSONL measurement tool, and a Unity UPM package.
+- 外部の実行時ライブラリに依存しない純C#のコア。Meta SPTPのラッパーではありません。
+- 明示的に指定した1台のホストに、複数のクライアントがそれぞれ同期。
+- 48バイトの要求と48バイトの応答によるUDP時刻交換。
+- 時刻差・周波数差の推定、遅延の大きい測定の除外、段階的な位相補正。
+- 同期状態の取得と、セッションIDによるホスト再起動の検出。
+- コンソールサンプル、JSONL測定ツール、Unity UPMパッケージ。
 
-**Not implemented:** LTC/MTC decoding or output, media-timeline distribution, authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization. LTC/MTC integration is a future direction.
+## すぐ試す
 
-This prototype is for trusted, small LANs. It has no internet-facing deployment model. UDP was chosen for a compact implementation; no performance superiority over QUIC is claimed.
+.NET 8 SDKを用意して、リポジトリを取得します。`global.json` は8.0.415以降の8.0 SDKを選択します。
 
-## Quick start
-
-Install a .NET 8 SDK compatible with `global.json` (8.0.415 or a later 8.0 feature band):
-
-```sh
+```powershell
 git clone https://github.com/faio1230/light-ptp.git
 cd light-ptp
 dotnet build LightPtp.sln -c Release
 dotnet run --project tests/LightPtp.Tests -c Release --no-build
 ```
 
-Start a host:
+ホスト側:
 
-```sh
+```powershell
 dotnet run --project samples/LightPtp.Console -c Release --no-build -- host 0.0.0.0
 ```
 
-In another terminal or on another computer, replace the example address with the host's LAN IP:
+クライアント側（IPをホストのLAN内IPに変更）:
 
-```sh
+```powershell
 dotnet run --project samples/LightPtp.Console -c Release --no-build -- client 192.168.1.10
 ```
 
-Use `127.0.0.1` for a same-machine check. The default port is UDP **45880**, a configurable project default, not an assigned standard port. Allow inbound traffic to the host from the intended clients in its firewall. Running the console example without arguments starts an IPv4 host on all interfaces.
+同一PCなら`127.0.0.1`で試せます。サンプルを引数なしで起動すると、全IPv4インターフェースで待ち受けるホストになります。UDPポートは既定で`45880`。これはこのプロジェクトの暫定値で、IANA割当済みの専用ポートではありません。ポートは変更できます。ホスト側のファイアウォールは、使うネットワーク・相手に限定して受信を許可してください。
 
-## Use from C#
+## C#から使う
 
-Reference `src/LightPtp/LightPtp.csproj`, or build a local package with `dotnet pack src/LightPtp -c Release -o artifacts/packages`. No NuGet.org release is assumed by these instructions.
-
-Host:
+`src/LightPtp/LightPtp.csproj`をプロジェクトから参照するか、後述の手順でローカルのNuGetパッケージを作成して使います。
 
 ```csharp
 using System.Net;
 using LightPtp;
 
+// ホスト側。Nowはホストインスタンス作成からの経過秒。
 using var host = LightPtpHost.Start(new IPEndPoint(IPAddress.Any, 45880));
-double seconds = host.Now;
-
-// Keep the host alive while your application runs.
-// When stopping: host.Dispose(); await host.Completion;
+double hostSeconds = host.Now;
+// アプリの動作中はホストを維持します。
+// 終了時は host.Dispose(); await host.Completion; で終了を確認します。
 ```
-
-Client:
 
 ```csharp
 using System;
@@ -77,82 +67,109 @@ using LightPtp;
 
 using var client = LightPtpClient.Connect(
     new IPEndPoint(IPAddress.Parse("192.168.1.10"), 45880));
-
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 await client.WaitForSyncAsync(timeout.Token);
 
-// Read the clock and its session/state together.
+// 時刻とセッションを一緒に読む。ホスト再起動をまたぐ処理ではこちらを使用。
 if (client.Clock.TryRead(out double seconds, out ClockStatus status)
     && status.State == SyncState.Synchronized)
 {
-    Console.WriteLine($"Session {status.SessionId:x16}: {seconds:F6}s");
+    Console.WriteLine($"{status.SessionId:x16}: {seconds:F6}s / {status.State}");
 }
 
 client.Dispose();
-await client.Completion;
+await client.Completion; // バックグラウンド処理の終了と例外を観測する
 ```
 
-`Clock.Now` is also available. It throws before acquisition, during acquisition of a new host session, and after disposal. `TryRead` returns `false` in those cases; it can return a time during holdover, so check the state if freshness matters. Observe `Completion` for unexpected background-worker failures. Cancelling `WaitForSyncAsync` cancels the wait, not the client; use `Dispose` to stop it.
+`clock.Now`も使えます。同期前・ホスト再起動後の再取得中は`InvalidOperationException`、破棄後は`ObjectDisposedException`になります。`TryRead`ならこれらの状態でfalseを返します。`WaitForSyncAsync`のキャンセルは待機のみを中断し、クライアントの停止は`Dispose`で行います。ホスト・クライアントとも`Completion`に通信処理の致命的な例外を伝えます。
 
-## Clock semantics
+`TryRead`は`Holdover`中も時刻を返せます。最近の測定に基づく時刻が必要な処理では、上の例のように状態も確認してください。
 
-| State | Meaning |
-|---|---|
-| `Acquiring` | Collecting initial measurements; four accepted samples by default. |
-| `Synchronized` | Recent measurements have been accepted. Not an accuracy bound or a guarantee that correction has fully converged. |
-| `Holdover` | No accepted measurement for three seconds by default. The clock continues from its last model. |
-| `Stopped` | The client has stopped. |
+## 時計の意味と状態
 
-Time is **host-relative elapsed seconds**, not UTC. Neither `DateTime.Now` nor Unity's `Time.time` changes. Readings do not move backward within a host session. A new host instance has a new `SessionId` and a new time origin; applications must handle scheduled work from the previous session accordingly. Sleep/resume requires application-level recovery and testing.
+- `Now`はUTCではなく、ホストの経過秒。端末の`DateTime.Now`やUnityの`Time.time`は変更しません。
+- `Acquiring`: 初期取得中。既定で4回の採用測定が必要です。
+- `Synchronized`: 最近の測定を採用済み。精度保証や、補正が完全収束したという意味ではありません。
+- `Holdover`: 既定で3秒間、測定が採用されていない状態。最後の時計モデルで時刻を進めますが、誤差は増え得ます。
+- `Stopped`: 停止済み。
+- 同じセッション内では補正時に時刻を戻さず、進行速度を調整します。
+- ホストの再起動では`SessionId`が変わり、時刻の原点も変わります。前のセッションで予定したイベントは取り消すなど、アプリ側で扱ってください。
+- PCのスリープ中に同期を維持する保証はありません。復帰時は状態を確認し、必要ならクライアントを作り直します。
 
-## Unity
+`RoundTripSeconds`は最後に採用した通信の往復遅延、`FrequencyCorrectionPpm`は推定した周波数補正、`PhaseCorrectionSeconds`はモデルが要求する位相補正量です。これらは実測の同期誤差やその上限ではありません。`AcceptedSamples` / `RejectedSamples`は時計モデルへ渡った測定の累計で、無応答・形式不正・ID不一致はこの棄却数に含みません。
 
-Target Unity 2022.3+ with the .NET Standard 2.1 API compatibility level. In Package Manager, choose **Add package from git URL**:
+<a id="unity"></a>
+
+## Unityへ導入
+
+Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1にします。Package Managerの「Add package from disk」で`packages/com.lightptp.core/package.json`を選択してください。コアにUnity APIへの依存はありません。
+
+「Add package from git URL」では次のURLでも導入できます。
 
 ```text
 https://github.com/faio1230/light-ptp.git?path=/packages/com.lightptp.core
 ```
 
-Alternatively, choose **Add package from disk** and select `packages/com.lightptp.core/package.json` in a local checkout. Import the **Shared Clock** sample and attach `SharedClockExample` to a GameObject. Enable `Run As Host` on one instance and configure its IP on the others.
+Package Managerから「共通時計」サンプルをインポートし、`SharedClockExample`をGameObjectに追加します。
 
-The core does not reference Unity APIs. Unity Editor/Mono/IL2CPP deployments have not yet been validated; WebGL is not supported. A shared application clock does not synchronize display refresh or audio hardware.
+1. ホストでは`Run As Host`を有効にします。
+2. クライアントでは`Host Address`にホストのLAN内IPv4を指定します。
+3. 同期時刻から回転の位相を計算します。各端末でフレームレートが違っても同じ時間軸を参照します。
 
-## Measure your setup
+通信はバックグラウンドの専用スレッドで行います。Unity APIはメインスレッドから呼び出します。サンプルはバックグラウンド実行を有効にするため、1つのコンポーネントで使ってください。Unity Editor / Mono / IL2CPPの実機動作確認は別途必要です。WebGLは対象外です。
 
-Run a 30-minute client measurement, saving a new JSONL file and showing console progress:
+時計の同期と、画面更新・音声デバイスの同期は別です。同じフレームで表示されることやサンプル単位の音声同期は保証しません。
 
-```sh
+## LAN / Wi-Fiで測る
+
+```powershell
+dotnet run --project samples/LightPtp.Probe -c Release --no-build -- 192.168.1.10 120 > probe.jsonl
+```
+
+ホスト名も指定できます。JSON Linesで状態・採用RTT・モデル補正量を記録し、最後に初回同期時間、Holdover時間、採用RTTのp50/p95/p99などを出力します。終了コード0は一度以上同期、2は同期できず終了、1は実行エラーです。
+
+終了コード0は、測定中に一度も同期が途切れなかったという意味ではありません。初回同期までの待ち時間も指定した実行時間に含まれます。
+
+30分の測定をファイルに保存し、コンソールには5秒ごとの進捗だけを表示する場合:
+
+```powershell
 dotnet run --project samples/LightPtp.Probe -c Release --no-build -- 192.168.1.10 1800 45880 run-30min.jsonl
 ```
 
-Omit the log-file argument to write JSONL to stdout. Existing files are not overwritten. Exit codes are `0` if the probe synchronized at least once, `2` if it never synchronized, and `1` for an execution error. Exit code `0` does not imply uninterrupted synchronization.
+ログファイルは新規作成し、既存ファイルを上書きしません。2台のクライアントを同じホストへ接続すれば、同じ`SessionId`と共通の経過時間を参照できます。ログの`elapsedSeconds`は各クライアント起動からの時間、`hostSeconds`は共有の時間軸です。OSの日付はログ先頭の参考情報のみで、同期計算には使用しません。
 
-The probe reports accepted RTT percentiles, acquisition time, holdover time, sample counts, and model corrections. Acquisition time is part of the requested run duration. Rejected-sample counts do not include timeouts or unmatched/malformed replies.
+ホストを一定時間で自動終了させるには、例として`host 192.168.1.10 45880 7200`を指定します（2時間）。
 
-**RTT and model corrections are not independently measured clock error.** Asymmetric paths can bias the estimate even when RTT is low. Nanosecond packet fields describe representation, not accuracy. Timestamps are taken in application code, so OS scheduling, network queues, and input/output pipelines affect results.
+有線、Wi-Fiの平常時、通常のアプリ負荷がある時、ホストの停止・再起動を比較します。Tailscaleアドレスを指定した場合はVPN経路を含む測定になります。LAN内IPでの測定とは分けて記録してください。
 
-Two Wi-Fi clients maintained a synchronized state for approximately 27 minutes after an initial firewall-setup delay in a 30-minute trial. This demonstrates behavior in that setup, not a precision guarantee. See the [anonymized results](docs/wifi-30min-results.md) and [validation scope](docs/validation.md).
+**このプローブ単独では、別PC間の真の同期誤差を測定できません。** 往路と復路の遅延が違うと推定に偏りが生じます。RTTが短いことや補正量が小さいことは精度の証明ではありません。真の誤差評価には独立した共通基準または外部計測が必要です。
 
-## Development
+## 対象範囲
 
-| Path | Purpose |
-|---|---|
-| `packages/com.lightptp.core/Runtime` | Shared C# implementation and Unity assembly definition |
-| `src/LightPtp` | .NET Standard library project using the same sources |
-| `samples/LightPtp.Console` | Host/client command-line examples |
-| `samples/LightPtp.Probe` | Measurement utility |
-| `tests/LightPtp.Tests` | Executable test suite without an external test framework |
+初版は信頼できるLAN向けです。認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
 
-Run tests with **`dotnet run --project tests/LightPtp.Tests`**, not `dotnet test`. CI builds, tests, and packs on Windows, macOS, and Linux. Loopback CI does not substitute for physical-network or Unity testing.
+UDPを採用し、同じ要求の再送はせず、次の測定を行います。QUICより常に高速・高精度という主張ではありません。QUIC DATAGRAMにも再送しない通信があり、暗号化・認証が必要なら検討対象になります。初版は外部ライブラリを増やさず、時刻交換を小さく保つためUDPを選んでいます。
 
-- [Wire protocol v1 — 日本語](docs/protocol.md)
-- [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
-- [MIT license](LICENSE)
+## 構成
 
-## References
+- `packages/com.lightptp.core`: Unity UPMパッケージと共有C#ソース
+- `src/LightPtp`: 同じソースを.NET Standard 2.1 DLLとしてビルド
+- `samples/LightPtp.Console`: ホスト・クライアントのコンソールサンプル
+- `samples/LightPtp.Probe`: 実機用のJSONL測定コマンド
+- `tests/LightPtp.Tests`: 外部テストパッケージ不要の検証プログラム
+- [通信仕様](docs/protocol.md)
+- [検証記録](docs/validation.md)
+- [Wi-Fi実機試験](docs/wifi-30min-results.md)
+- [開発への参加](CONTRIBUTING.md)
+- [変更履歴](CHANGELOG.md)
 
-- [Meta SPTP design](https://github.com/meta/time/blob/main/ptp/sptp/README.md)
-- [PTP/NTP timestamp exchange](https://www.ntp.org/reflib/ptp/)
-- [Unity .NET compatibility](https://docs.unity3d.com/6000.0/Documentation/Manual/dotnet-profile-support.html)
-- [QUIC DATAGRAM, RFC 9221](https://www.rfc-editor.org/rfc/rfc9221.html)
+テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LightPtp.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LightPtp -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
+
+CIではWindows・macOS・Linuxでビルド、テスト、パッケージ作成を行います。ループバックでのCI実行は、実ネットワークやUnity実機の検証を代替するものではありません。
+
+## 参考
+
+- [Meta SPTP](https://github.com/meta/time/blob/main/ptp/sptp/README.md)
+- [NTP: PTPと4タイムスタンプ](https://www.ntp.org/reflib/ptp/)
+- [Unityの.NET API対応](https://docs.unity3d.com/6000.0/Documentation/Manual/dotnet-profile-support.html)
+- [QUIC DATAGRAM — RFC 9221](https://www.rfc-editor.org/rfc/rfc9221.html)

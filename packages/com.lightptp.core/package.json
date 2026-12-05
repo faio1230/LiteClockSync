@@ -2,12 +2,12 @@
   "name": "com.lightptp.core",
   "version": "0.1.0",
   "displayName": "Light PTP",
-  "description": "A lightweight LAN host clock for desktop applications.",
+  "description": "LAN内のホストを基準に、デスクトップアプリケーションで共通の時間軸を使うための軽量な時刻同期ライブラリ。",
   "license": "MIT",
   "author": { "name": "FAIO", "url": "https://github.com/faio1230" },
   "documentationUrl": "https://github.com/faio1230/light-ptp#unity",
   "changelogUrl": "https://github.com/faio1230/light-ptp/blob/main/CHANGELOG.md",
   "licensesUrl": "https://github.com/faio1230/light-ptp/blob/main/LICENSE",
   "unity": "2022.3",
-  "samples": [{ "displayName": "Shared Clock", "description": "Host or join a LAN clock and animate from shared time.", "path": "Samples~/SharedClock" }]
+  "samples": [{ "displayName": "共通時計", "description": "LAN内の共通時計をホストまたは参照し、共通時刻に基づいてアニメーションを動かします。", "path": "Samples~/SharedClock" }]
 }

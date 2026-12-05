@@ -1,13 +1,13 @@
 # Light PTP
 
-An experimental pure C# library for sharing a host-relative clock over a trusted LAN.
+信頼できるLAN内で、ホストを基準とする共通時計を使うための純C#ライブラリです。現在は試作段階です。
 
-- Targets .NET Standard 2.1; no third-party runtime dependencies.
-- UDP timestamp exchange, offset/frequency estimation, and holdover reporting.
-- Does not change the OS clock or require GPS.
-- Not wire-compatible with IEEE 1588, Meta SPTP, or NTP.
-- No LTC/MTC support, authentication, or accuracy guarantee in this version.
+- .NET Standard 2.1に対応し、外部の実行時ライブラリに依存しません。
+- UDPによる時刻交換、時刻差・周波数差の推定、Holdover状態の取得に対応します。
+- OSの時計は変更せず、GPSも必要ありません。
+- IEEE 1588・Meta SPTP・NTPとの通信互換性はありません。
+- このバージョンではLTC/MTC連携と認証は未実装です。同期精度も保証しません。
 
-See the [repository README](https://github.com/faio1230/light-ptp#readme) for setup, examples, clock semantics, and measurement limitations.
+導入手順、サンプル、時計の意味、測定上の限界は[リポジトリのREADME](https://github.com/faio1230/light-ptp#readme)を参照してください。
 
-Licensed under MIT.
+MITライセンスで提供します。[ライセンスの日本語参考訳](https://github.com/faio1230/light-ptp/blob/main/docs/license-ja.md)も参照できます。

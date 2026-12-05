@@ -1,41 +1,41 @@
-# Validation scope
+# 検証内容と確認できている範囲
 
-## Automated checks
+## 自動テスト
 
-The suite is an executable .NET 8 program. Run `dotnet run --project tests/LightPtp.Tests -c Release`. It currently covers 11 scenarios:
+テストは.NET 8の実行プログラムです。`dotnet run --project tests/LightPtp.Tests -c Release`で実行します。現在、次の11項目を検証しています。
 
-1. Fixed wire vector, big-endian fields, and malformed packet rejection.
-2. Known clock offset and cancellation of host processing time.
-3. A known 100ppm frequency difference and long holdover extrapolation.
-4. Delay outliers, non-finite values, negative RTT, and expected asymmetric-path bias.
-5. Nondecreasing readings and reacquisition after a host restart.
-6. Invalid options.
-7. Bounded phase correction during holdover.
-8. Synthetic jitter and intermittent queue spikes.
-9. Mismatched sequence, timestamp, and sender rejection.
-10. UDP loopback synchronization, malformed traffic, holdover, and host restart.
-11. No-server cancellation, repeated disposal, and stopped state.
+1. 既知のバイト列との一致、ビッグエンディアンのフィールド、不正形式のパケットの棄却。
+2. 既知の時計のずれの推定と、ホスト内の処理時間の除外。
+3. 既知の100ppmの周波数差の推定と、長時間のHoldover中の時刻推定。
+4. 遅延の外れ値、非有限値、負の往復遅延（RTT）の扱いと、経路の非対称性によって生じる推定の偏り。
+5. 同一セッション内で読み出し時刻が戻らないことと、ホスト再起動後の再取得。
+6. 不正な設定値の検出。
+7. Holdover中の位相補正が所定の量で終了すること。
+8. 人工的な遅延の揺らぎと、断続的なキュー遅延の増大。
+9. シーケンス番号、タイムスタンプ、送信元が一致しない応答の棄却。
+10. UDPループバックでの同期、不正な通信、Holdover、ホスト再起動。
+11. サーバー不在時の待機キャンセル、複数回の破棄、停止状態。
 
-The deterministic jitter test uses seed 1588, independent one-way delays of 1–4ms, an additional 40ms outbound spike every 13th sample, and 80ppm host drift. Of 400 samples, 370 are accepted and 30 rejected. The observed maximum error against the known simulated clock after warm-up was approximately 0.476ms. This is a result for that model, not a Wi-Fi accuracy guarantee.
+再現可能な遅延の揺らぎのテストでは、乱数シードを1588とし、往路と復路それぞれに独立した1〜4msの遅延を与えています。13測定ごとに往路へ40msを加え、ホストの時計には80ppmの周波数差を設定しています。400測定のうち370件を採用し、30件を棄却しました。初期収束後、既知の模擬時計に対する最大誤差は約0.476msでした。この結果は設定したモデルに対するもので、Wi-Fiで同じ精度を保証するものではありません。
 
-## Local validation
+## ローカル環境での確認
 
-Windows x64 builds, the 11 tests, and separate-process host/probe smoke checks have been run. Self-contained Windows executables, JSONL file output, and timed host shutdown have also been exercised. CI is configured to build, run the same tests, and pack on Windows, macOS, and Linux; consult the current workflow run for each platform's result.
+Windows x64でのビルド、11項目のテスト、別プロセスのホストとプローブを使った基本動作を確認しました。.NETランタイムを同梱したWindows実行ファイル、JSONLファイルへの出力、指定時間後のホスト自動終了も確認しています。CIではWindows・macOS・Linuxでビルド、同じテスト、パッケージ作成を実行します。各環境の最新結果は[ワークフローの実行履歴](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml)で確認できます。
 
-Loopback tests share a machine and its oscillator. They can detect implementation failures but cannot establish physical-network synchronization accuracy. Integration-test tolerances are deliberately broad and are not performance specifications.
+ループバックテストは同一PCとその発振器を共有します。実装上の不具合の検出には使えますが、実ネットワークでの同期精度は確認できません。結合テストの許容範囲は意図的に広く設定しており、性能仕様を示す値ではありません。
 
-## Physical-network observations
+## 実ネットワークでの観測
 
-Two Windows Wi-Fi laptops were tested against one wired Windows host using LAN addresses directly. Each probe ran for 30 minutes, including an initial firewall-configuration delay. Both maintained the synchronized state for the remainder, approximately 27 minutes. See the [anonymized field report](wifi-30min-results.md).
+有線接続のWindowsホスト1台に対し、Wi-Fi接続のWindowsノートPC2台を、LAN内のアドレスで直接接続して試験しました。各プローブの実行時間は30分で、冒頭のファイアウォール設定待ちを含みます。その後は両クライアントとも約27分間、同期済み状態を維持しました。詳細は[機器情報を匿名化した実機試験結果](wifi-30min-results.md)を参照してください。
 
-Raw field logs, hostnames, private addresses, session identifiers, remote-access details, and machine-specific setup scripts are not included in the public repository.
+実機試験の生ログ、ホスト名、プライベートアドレス、セッション識別子、遠隔接続の情報、機器固有の設定スクリプトは公開リポジトリに含めていません。
 
-## Not yet validated
+## 未検証の項目
 
-- Synchronization error against an independent physical time reference.
-- LTC/MTC input-to-output timing; those integrations are not implemented.
-- Controlled Unity/media workloads and hardware display/audio timing.
-- Physical macOS networks and Unity Editor/Mono/IL2CPP deployments.
-- Extended operation, sleep/resume, and network recovery across a representative range of devices.
+- 独立した物理的な時間基準に対する同期誤差。
+- LTC/MTCの入力から出力までのタイミング。これらの連携機能は未実装です。
+- 条件を揃えたUnity・メディア処理の負荷試験と、画面・音声デバイスの出力タイミング。
+- macOS実機間のネットワークと、Unity Editor・Mono・IL2CPPでの動作。
+- 幅広い機器での長時間運転、スリープからの復帰、ネットワーク障害からの復旧。
 
-`Synchronized` means recent samples were accepted. Small model corrections or low RTT do not establish an equivalent accuracy bound.
+`Synchronized`は最近の測定が採用されたことを意味します。モデルの補正量やRTTが小さくても、それと同じ値以内の同期精度が確認できたことにはなりません。

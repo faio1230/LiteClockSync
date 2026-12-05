@@ -1,6 +1,6 @@
-# Light PTP（仮称）
+# Lite Clock Sync（仮称）
 
-[![ビルドとテスト](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml/badge.svg)](https://github.com/faio1230/light-ptp/actions/workflows/ci.yml)
+[![ビルドとテスト](https://github.com/faio1230/LiteClockSync/actions/workflows/ci.yml/badge.svg)](https://github.com/faio1230/LiteClockSync/actions/workflows/ci.yml)
 
 [English README](README.en.md) · [MITライセンス原文](LICENSE) · [ライセンス参考訳](docs/license-ja.md)
 
@@ -24,36 +24,36 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 .NET 8 SDKを用意して、リポジトリを取得します。`global.json` は8.0.415以降の8.0 SDKを選択します。
 
 ```powershell
-git clone https://github.com/faio1230/light-ptp.git
-cd light-ptp
-dotnet build LightPtp.sln -c Release
-dotnet run --project tests/LightPtp.Tests -c Release --no-build
+git clone https://github.com/faio1230/LiteClockSync.git
+cd LiteClockSync
+dotnet build LiteClockSync.sln -c Release
+dotnet run --project tests/LiteClockSync.Tests -c Release --no-build
 ```
 
 ホスト側:
 
 ```powershell
-dotnet run --project samples/LightPtp.Console -c Release --no-build -- host 0.0.0.0
+dotnet run --project samples/LiteClockSync.Console -c Release --no-build -- host 0.0.0.0
 ```
 
 クライアント側（IPをホストのLAN内IPに変更）:
 
 ```powershell
-dotnet run --project samples/LightPtp.Console -c Release --no-build -- client 192.168.1.10
+dotnet run --project samples/LiteClockSync.Console -c Release --no-build -- client 192.168.1.10
 ```
 
 同一PCなら`127.0.0.1`で試せます。サンプルを引数なしで起動すると、全IPv4インターフェースで待ち受けるホストになります。UDPポートは既定で`45880`。これはこのプロジェクトの暫定値で、IANA割当済みの専用ポートではありません。ポートは変更できます。ホスト側のファイアウォールは、使うネットワーク・相手に限定して受信を許可してください。
 
 ## C#から使う
 
-`src/LightPtp/LightPtp.csproj`をプロジェクトから参照するか、後述の手順でローカルのNuGetパッケージを作成して使います。
+`src/LiteClockSync/LiteClockSync.csproj`をプロジェクトから参照するか、後述の手順でローカルのNuGetパッケージを作成して使います。
 
 ```csharp
 using System.Net;
-using LightPtp;
+using LiteClockSync;
 
 // ホスト側。Nowはホストインスタンス作成からの経過秒。
-using var host = LightPtpHost.Start(new IPEndPoint(IPAddress.Any, 45880));
+using var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Any, 45880));
 double hostSeconds = host.Now;
 // アプリの動作中はホストを維持します。
 // 終了時は host.Dispose(); await host.Completion; で終了を確認します。
@@ -63,9 +63,9 @@ double hostSeconds = host.Now;
 using System;
 using System.Net;
 using System.Threading;
-using LightPtp;
+using LiteClockSync;
 
-using var client = LightPtpClient.Connect(
+using var client = LiteClockSyncClient.Connect(
     new IPEndPoint(IPAddress.Parse("192.168.1.10"), 45880));
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 await client.WaitForSyncAsync(timeout.Token);
@@ -102,12 +102,12 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 
 ## Unityへ導入
 
-Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1にします。Package Managerの「Add package from disk」で`packages/com.lightptp.core/package.json`を選択してください。コアにUnity APIへの依存はありません。
+Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1にします。Package Managerの「Add package from disk」で`packages/com.liteclocksync.core/package.json`を選択してください。コアにUnity APIへの依存はありません。
 
 「Add package from git URL」では次のURLでも導入できます。
 
 ```text
-https://github.com/faio1230/light-ptp.git?path=/packages/com.lightptp.core
+https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.core
 ```
 
 Package Managerから「共通時計」サンプルをインポートし、`SharedClockExample`をGameObjectに追加します。
@@ -123,7 +123,7 @@ Package Managerから「共通時計」サンプルをインポートし、`Shar
 ## LAN / Wi-Fiで測る
 
 ```powershell
-dotnet run --project samples/LightPtp.Probe -c Release --no-build -- 192.168.1.10 120 > probe.jsonl
+dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.168.1.10 120 > probe.jsonl
 ```
 
 ホスト名も指定できます。JSON Linesで状態・採用RTT・モデル補正量を記録し、最後に初回同期時間、Holdover時間、採用RTTのp50/p95/p99などを出力します。終了コード0は一度以上同期、2は同期できず終了、1は実行エラーです。
@@ -133,7 +133,7 @@ dotnet run --project samples/LightPtp.Probe -c Release --no-build -- 192.168.1.1
 30分の測定をファイルに保存し、コンソールには5秒ごとの進捗だけを表示する場合:
 
 ```powershell
-dotnet run --project samples/LightPtp.Probe -c Release --no-build -- 192.168.1.10 1800 45880 run-30min.jsonl
+dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.168.1.10 1800 45880 run-30min.jsonl
 ```
 
 ログファイルは新規作成し、既存ファイルを上書きしません。2台のクライアントを同じホストへ接続すれば、同じ`SessionId`と共通の経過時間を参照できます。ログの`elapsedSeconds`は各クライアント起動からの時間、`hostSeconds`は共有の時間軸です。OSの日付はログ先頭の参考情報のみで、同期計算には使用しません。
@@ -152,18 +152,18 @@ UDPを採用し、同じ要求の再送はせず、次の測定を行います�
 
 ## 構成
 
-- `packages/com.lightptp.core`: Unity UPMパッケージと共有C#ソース
-- `src/LightPtp`: 同じソースを.NET Standard 2.1 DLLとしてビルド
-- `samples/LightPtp.Console`: ホスト・クライアントのコンソールサンプル
-- `samples/LightPtp.Probe`: 実機用のJSONL測定コマンド
-- `tests/LightPtp.Tests`: 外部テストパッケージ不要の検証プログラム
+- `packages/com.liteclocksync.core`: Unity UPMパッケージと共有C#ソース
+- `src/LiteClockSync`: 同じソースを.NET Standard 2.1 DLLとしてビルド
+- `samples/LiteClockSync.Console`: ホスト・クライアントのコンソールサンプル
+- `samples/LiteClockSync.Probe`: 実機用のJSONL測定コマンド
+- `tests/LiteClockSync.Tests`: 外部テストパッケージ不要の検証プログラム
 - [通信仕様](docs/protocol.md)
 - [検証記録](docs/validation.md)
 - [Wi-Fi実機試験](docs/wifi-30min-results.md)
 - [開発への参加](CONTRIBUTING.md)
 - [変更履歴](CHANGELOG.md)
 
-テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LightPtp.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LightPtp -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
+テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LiteClockSync.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LiteClockSync -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
 
 CIではWindows・macOS・Linuxでビルド、テスト、パッケージ作成を行います。ループバックでのCI実行は、実ネットワークやUnity実機の検証を代替するものではありません。
 

@@ -17,6 +17,6 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 8.0.x
-      - run: dotnet build LightPtp.sln -c Release
-      - run: dotnet run --project tests/LightPtp.Tests -c Release --no-build
-      - run: dotnet pack src/LightPtp -c Release --no-build -o artifacts/packages
+      - run: dotnet build LiteClockSync.sln -c Release
+      - run: dotnet run --project tests/LiteClockSync.Tests -c Release --no-build
+      - run: dotnet pack src/LiteClockSync -c Release --no-build -o artifacts/packages

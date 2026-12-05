@@ -1,0 +1,6 @@
+{
+  "name": "LiteClockSync",
+  "rootNamespace": "LiteClockSync",
+  "noEngineReferences": true,
+  "autoReferenced": true
+}

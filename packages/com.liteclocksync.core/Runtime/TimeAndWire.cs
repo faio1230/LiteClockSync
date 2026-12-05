@@ -5,9 +5,9 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 
-[assembly: InternalsVisibleTo("LightPtp.Tests")]
+[assembly: InternalsVisibleTo("LiteClockSync.Tests")]
 
-namespace LightPtp
+namespace LiteClockSync
 {
     internal sealed class MonotonicTime
     {
@@ -29,7 +29,7 @@ namespace LightPtp
         public byte[] Encode()
         {
             var b = new byte[Size];
-            b[0] = (byte)'L'; b[1] = (byte)'P'; b[2] = (byte)'T'; b[3] = (byte)'P';
+            b[0] = (byte)'L'; b[1] = (byte)'C'; b[2] = (byte)'S'; b[3] = (byte)'P';
             b[4] = 1; b[5] = Type;
             BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(8), Sequence);
             BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(16), Session);
@@ -42,7 +42,7 @@ namespace LightPtp
         public static bool TryDecode(byte[] b, out Packet p)
         {
             p = default;
-            if (b.Length != Size || b[0] != 'L' || b[1] != 'P' || b[2] != 'T' || b[3] != 'P'
+            if (b.Length != Size || b[0] != 'L' || b[1] != 'C' || b[2] != 'S' || b[3] != 'P'
                 || b[4] != 1 || (b[5] != 1 && b[5] != 2) || b[6] != 0 || b[7] != 0) return false;
             p = new Packet(b[5], BinaryPrimitives.ReadUInt64BigEndian(b.AsSpan(8)),
                 BinaryPrimitives.ReadUInt64BigEndian(b.AsSpan(16)),

@@ -1,15 +1,15 @@
 # 開発への参加
 
-Light PTPは試作段階のライブラリです。不具合報告や提案はIssueへ、変更は目的を絞ったプルリクエストでお寄せください。
+Lite Clock Syncは試作段階のライブラリです。不具合報告や提案はIssueへ、変更は目的を絞ったプルリクエストでお寄せください。
 
 ## ローカルでの確認
 
 `global.json`で指定された.NET SDKを使います。
 
 ```sh
-dotnet build LightPtp.sln -c Release
-dotnet run --project tests/LightPtp.Tests -c Release --no-build
-dotnet pack src/LightPtp -c Release -o artifacts/packages
+dotnet build LiteClockSync.sln -c Release
+dotnet run --project tests/LiteClockSync.Tests -c Release --no-build
+dotnet pack src/LiteClockSync -c Release -o artifacts/packages
 ```
 
 テストはコンソールプログラムのため、`dotnet test`では実行されません。通信に関する変更では、可能であれば別々のPCでホストとプローブを実行してください。実ネットワークの測定結果は、シミュレーションやループバックの結果と区別して記録します。

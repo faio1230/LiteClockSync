@@ -3,7 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace LightPtp
+namespace LiteClockSync
 {
     public enum SyncState { Acquiring, Synchronized, Holdover, Stopped }
 

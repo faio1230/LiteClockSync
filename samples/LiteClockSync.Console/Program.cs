@@ -1,5 +1,5 @@
 using System.Net;
-using LightPtp;
+using LiteClockSync;
 
 // Double-clicking the portable demo starts a LAN test host.
 if (args.Length == 0) args = new[] { "host", "0.0.0.0" };
@@ -14,7 +14,7 @@ try
 {
     if (args[0] == "client" && args.Length < 2) throw new ArgumentException("client requires a host IP address.");
     var ip = IPAddress.Parse(args.Length > 1 ? args[1] : "127.0.0.1");
-    int port = args.Length > 2 ? int.Parse(args[2]) : LightPtpHost.DefaultPort;
+    int port = args.Length > 2 ? int.Parse(args[2]) : LiteClockSyncHost.DefaultPort;
     var endpoint = new IPEndPoint(ip, port);
     if (args[0] == "host" && args.Length > 3)
     {
@@ -24,8 +24,8 @@ try
     }
     if (args[0] == "host")
     {
-        using var host = LightPtpHost.Start(endpoint);
-        Console.WriteLine($"Light PTP host {host.LocalEndpoint}, session={host.SessionId:x16}");
+        using var host = LiteClockSyncHost.Start(endpoint);
+        Console.WriteLine($"Lite Clock Sync host {host.LocalEndpoint}, session={host.SessionId:x16}");
         Console.WriteLine("Keep this window open. Ctrl+C stops the host. No administrator rights required by the app.");
         foreach (var address in Dns.GetHostAddresses(Dns.GetHostName()).Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork))
             Console.WriteLine($"  IPv4: {address}:{port}");
@@ -42,7 +42,7 @@ try
     }
     else
     {
-        using var client = LightPtpClient.Connect(endpoint);
+        using var client = LiteClockSyncClient.Connect(endpoint);
         Console.WriteLine($"Connecting to {endpoint}...");
         try
         {

@@ -3,11 +3,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text;
-using LightPtp;
+using LiteClockSync;
 
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("Usage: LightPtp.Probe <host-ip-or-name> [duration-seconds=60] [port=45880] [new-log-file]\nWrites JSON Lines to stdout, or to a new file with console progress. Clock residuals are estimates, NOT independently measured synchronization error.");
+    Console.Error.WriteLine("Usage: LiteClockSync.Probe <host-ip-or-name> [duration-seconds=60] [port=45880] [new-log-file]\nWrites JSON Lines to stdout, or to a new file with console progress. Clock residuals are estimates, NOT independently measured synchronization error.");
     return 1;
 }
 using var cancellation = new CancellationTokenSource();
@@ -18,7 +18,7 @@ try
     var address = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses.First();
     double duration = args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 60;
     if (!double.IsFinite(duration) || duration < 1 || duration > 86400) throw new ArgumentOutOfRangeException(nameof(duration));
-    int port = args.Length > 2 ? int.Parse(args[2]) : LightPtpHost.DefaultPort;
+    int port = args.Length > 2 ? int.Parse(args[2]) : LiteClockSyncHost.DefaultPort;
     using var log = args.Length > 3
         ? new StreamWriter(new FileStream(args[3], FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true }
         : null;
@@ -30,11 +30,11 @@ try
     }
     if (log != null)
     {
-        Console.WriteLine($"Light PTP client: {address}:{port}, duration={duration:F0}s");
+        Console.WriteLine($"Lite Clock Sync client: {address}:{port}, duration={duration:F0}s");
         Console.WriteLine($"Log: {Path.GetFullPath(args[3])}");
         Console.WriteLine("Keep this window open. Ctrl+C ends early and writes a summary.");
     }
-    using var client = LightPtpClient.Connect(new IPEndPoint(address, port));
+    using var client = LiteClockSyncClient.Connect(new IPEndPoint(address, port));
     var watch = Stopwatch.StartNew();
     var rtts = new List<double>();
     double? firstSync = null;

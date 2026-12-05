@@ -9,13 +9,13 @@
     <Authors>FAIO</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>PACKAGE-README.md</PackageReadmeFile>
-    <RepositoryUrl>https://github.com/faio1230/light-ptp</RepositoryUrl>
+    <RepositoryUrl>https://github.com/faio1230/LiteClockSync</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageProjectUrl>https://github.com/faio1230/light-ptp</PackageProjectUrl>
+    <PackageProjectUrl>https://github.com/faio1230/LiteClockSync</PackageProjectUrl>
     <PackageTags>clock;synchronization;udp;unity;lan</PackageTags>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../packages/com.lightptp.core/Runtime/*.cs" />
+    <Compile Include="../../packages/com.liteclocksync.core/Runtime/*.cs" />
     <None Update="PACKAGE-README.md" Pack="true" PackagePath="/" />
     <None Include="../../LICENSE" Pack="true" PackagePath="/" />
   </ItemGroup>

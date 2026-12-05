@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using LightPtp;
+using LiteClockSync;
 
 int passed = 0;
 void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
@@ -23,7 +23,7 @@ Test("wire golden vector, endian and validation", () =>
 {
     var p = new Packet(2, 0x0102030405060708, 9, 10, 11, 12);
     var b = p.Encode();
-    Check(Convert.ToHexString(b) == "4C5054500102000001020304050607080000000000000009000000000000000A000000000000000B000000000000000C", "wire vector");
+    Check(Convert.ToHexString(b) == "4C4353500102000001020304050607080000000000000009000000000000000A000000000000000B000000000000000C", "wire vector");
     Check(Packet.TryDecode(b, out var decoded) && decoded.Sequence == p.Sequence && decoded.T3 == 12, "decode");
     foreach (var length in new[] { 0, 47, 49, 1024 }) Check(!Packet.TryDecode(new byte[length], out _), "length");
     foreach (var index in new[] { 0, 4, 5, 6, 7 }) { var bad = (byte[])b.Clone(); bad[index] = 99; Check(!Packet.TryDecode(bad, out _), "header"); }
@@ -104,7 +104,7 @@ await AsyncTest("ignore mismatched sequence, timestamp and sender", async () =>
 {
     using var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     using var outsider = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-    using var client = LightPtpClient.Connect((IPEndPoint)server.Client.LocalEndPoint!, new ClientOptions
+    using var client = LiteClockSyncClient.Connect((IPEndPoint)server.Client.LocalEndPoint!, new ClientOptions
     { PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), MinimumSamples = 2 });
     using var deadline = new CancellationTokenSource(5000);
     try
@@ -136,9 +136,9 @@ await AsyncTest("ignore mismatched sequence, timestamp and sender", async () =>
 });
 await AsyncTest("loopback, malformed traffic, holdover and host restart", async () =>
 {
-    var host = LightPtpHost.Start(new IPEndPoint(IPAddress.Loopback, 0));
+    var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0));
     var endpoint = host.LocalEndpoint;
-    using var client = LightPtpClient.Connect(endpoint, new ClientOptions { PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), StaleAfter = TimeSpan.FromMilliseconds(400) });
+    using var client = LiteClockSyncClient.Connect(endpoint, new ClientOptions { PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), StaleAfter = TimeSpan.FromMilliseconds(400) });
     try
     {
         using (var noise = new UdpClient()) { var b = new byte[500]; await noise.SendAsync(b, b.Length, endpoint); }
@@ -159,7 +159,7 @@ await AsyncTest("loopback, malformed traffic, holdover and host restart", async 
         await Until(() => client.Clock.Status.State == SyncState.Holdover);
         double previous = client.Clock.Now;
         await Task.Delay(20); Check(client.Clock.Now > previous, "holdover stopped");
-        host = LightPtpHost.Start(endpoint);
+        host = LiteClockSyncHost.Start(endpoint);
         await Until(() => client.Clock.Status.SessionId != oldSession && client.Clock.Status.State == SyncState.Synchronized);
         Check(client.Clock.Now < 2, "host epoch did not reset");
     }
@@ -173,7 +173,7 @@ await AsyncTest("loopback, malformed traffic, holdover and host restart", async 
 await AsyncTest("no server, cancellation, repeated disposal", async () =>
 {
     using var sink = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-    using var client = LightPtpClient.Connect((IPEndPoint)sink.Client.LocalEndPoint!);
+    using var client = LiteClockSyncClient.Connect((IPEndPoint)sink.Client.LocalEndPoint!);
     using var timeout = new CancellationTokenSource(200);
     try { await client.WaitForSyncAsync(timeout.Token); throw new Exception("unexpected sync"); }
     catch (OperationCanceledException) { }

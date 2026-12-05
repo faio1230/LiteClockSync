@@ -6,7 +6,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LightPtp
+namespace LiteClockSync
 {
     public sealed class ClientOptions
     {
@@ -26,7 +26,7 @@ namespace LightPtp
         }
     }
 
-    public sealed class LightPtpClient : IDisposable
+    public sealed class LiteClockSyncClient : IDisposable
     {
         private readonly MonotonicTime time = new MonotonicTime();
         private readonly UdpClient socket;
@@ -39,7 +39,7 @@ namespace LightPtp
         public SynchronizedClock Clock { get; }
         public Task Completion { get; }
 
-        private LightPtpClient(IPEndPoint host, ClientOptions options)
+        private LiteClockSyncClient(IPEndPoint host, ClientOptions options)
         {
             options.Validate();
             interval = options.PollInterval; timeout = options.ResponseTimeout.TotalSeconds;
@@ -50,8 +50,8 @@ namespace LightPtp
             Completion = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
-        public static LightPtpClient Connect(IPEndPoint host, ClientOptions? options = null) =>
-            new LightPtpClient(host ?? throw new ArgumentNullException(nameof(host)), options ?? new ClientOptions());
+        public static LiteClockSyncClient Connect(IPEndPoint host, ClientOptions? options = null) =>
+            new LiteClockSyncClient(host ?? throw new ArgumentNullException(nameof(host)), options ?? new ClientOptions());
 
         public async Task WaitForSyncAsync(CancellationToken cancellationToken = default)
         {
@@ -61,7 +61,7 @@ namespace LightPtp
                 if (Completion.IsCompleted)
                 {
                     await Completion.ConfigureAwait(false);
-                    throw new ObjectDisposedException(nameof(LightPtpClient));
+                    throw new ObjectDisposedException(nameof(LiteClockSyncClient));
                 }
                 if (Clock.Status.State == SyncState.Synchronized) return;
                 await Task.Delay(20, cancellationToken).ConfigureAwait(false);
@@ -75,7 +75,7 @@ namespace LightPtp
                 while (!stop.IsSet)
                 {
                     try { Exchange(); }
-                    catch (SocketException ex) when (LightPtpHost.Transient(ex) || ex.SocketErrorCode == SocketError.NetworkUnreachable ||
+                    catch (SocketException ex) when (LiteClockSyncHost.Transient(ex) || ex.SocketErrorCode == SocketError.NetworkUnreachable ||
                         ex.SocketErrorCode == SocketError.HostUnreachable) { }
                     if (stop.Wait(interval)) break;
                 }

@@ -6,10 +6,10 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LightPtp
+namespace LiteClockSync
 {
     /// <summary>One process-lifetime clock served over UDP to a trusted LAN.</summary>
-    public sealed class LightPtpHost : IDisposable
+    public sealed class LiteClockSyncHost : IDisposable
     {
         public const int DefaultPort = 45880;
         private readonly MonotonicTime time = new MonotonicTime();
@@ -22,14 +22,14 @@ namespace LightPtp
         public Task Completion { get; }
         public long ResponsesSent => Interlocked.Read(ref responsesSent);
 
-        private LightPtpHost(IPEndPoint endpoint)
+        private LiteClockSyncHost(IPEndPoint endpoint)
         {
             socket = new UdpClient(endpoint);
             LocalEndpoint = (IPEndPoint)socket.Client.LocalEndPoint!;
             socket.Client.ReceiveTimeout = 100;
             Completion = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
-        public static LightPtpHost Start(IPEndPoint endpoint) => new LightPtpHost(endpoint ?? throw new ArgumentNullException(nameof(endpoint)));
+        public static LiteClockSyncHost Start(IPEndPoint endpoint) => new LiteClockSyncHost(endpoint ?? throw new ArgumentNullException(nameof(endpoint)));
 
         private void Run()
         {

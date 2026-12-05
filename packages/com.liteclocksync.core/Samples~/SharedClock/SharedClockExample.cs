@@ -1,6 +1,6 @@
 using System;
 using System.Net;
-using LightPtp;
+using LiteClockSync;
 using UnityEngine;
 
 // Add this component to a GameObject. Use a host's LAN IPv4 address on clients.
@@ -8,9 +8,9 @@ public sealed class SharedClockExample : MonoBehaviour
 {
     public bool RunAsHost;
     public string HostAddress = "127.0.0.1";
-    public int Port = LightPtpHost.DefaultPort;
-    private LightPtpHost host;
-    private LightPtpClient client;
+    public int Port = LiteClockSyncHost.DefaultPort;
+    private LiteClockSyncHost host;
+    private LiteClockSyncClient client;
     private bool previousRunInBackground;
 
     private void OnEnable()
@@ -19,8 +19,8 @@ public sealed class SharedClockExample : MonoBehaviour
         Application.runInBackground = true;
         try
         {
-            if (RunAsHost) host = LightPtpHost.Start(new IPEndPoint(IPAddress.Any, Port));
-            else client = LightPtpClient.Connect(new IPEndPoint(IPAddress.Parse(HostAddress), Port));
+            if (RunAsHost) host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Any, Port));
+            else client = LiteClockSyncClient.Connect(new IPEndPoint(IPAddress.Parse(HostAddress), Port));
         }
         catch (Exception ex) { Debug.LogException(ex, this); enabled = false; }
     }

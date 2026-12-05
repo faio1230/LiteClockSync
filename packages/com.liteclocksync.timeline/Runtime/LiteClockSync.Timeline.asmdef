@@ -1,0 +1,7 @@
+{
+  "name": "LiteClockSync.Timeline",
+  "rootNamespace": "LiteClockSync.Timeline",
+  "references": ["LiteClockSync"],
+  "noEngineReferences": true,
+  "autoReferenced": true
+}

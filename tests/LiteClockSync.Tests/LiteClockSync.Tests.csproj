@@ -6,5 +6,8 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/LiteClockSync/LiteClockSync.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/LiteClockSync/LiteClockSync.csproj" />
+    <ProjectReference Include="../../src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj" />
+  </ItemGroup>
 </Project>

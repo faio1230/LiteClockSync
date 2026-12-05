@@ -183,4 +183,5 @@ await AsyncTest("no server, cancellation, repeated disposal", async () =>
     try { _ = client.Clock.Now; throw new Exception("disposed clock readable"); }
     catch (ObjectDisposedException) { }
 });
+passed += await TimelineTests.RunAsync();
 Console.WriteLine($"All {passed} tests passed.");

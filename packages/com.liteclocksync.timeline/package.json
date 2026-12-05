@@ -1,0 +1,13 @@
+{
+  "name": "com.liteclocksync.timeline",
+  "version": "0.2.0",
+  "displayName": "Lite Clock Sync Timeline",
+  "description": "Lite Clock Syncの共通時計の上で、再生位置とタイムコードをLAN内で共有する軽量なタイムライン層。",
+  "license": "MIT",
+  "author": { "name": "FAIO", "url": "https://github.com/faio1230" },
+  "documentationUrl": "https://github.com/faio1230/LiteClockSync#unity",
+  "changelogUrl": "https://github.com/faio1230/LiteClockSync/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/faio1230/LiteClockSync/blob/main/LICENSE",
+  "unity": "2022.3",
+  "dependencies": { "com.liteclocksync.core": "0.2.0" }
+}

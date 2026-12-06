@@ -65,12 +65,18 @@ namespace LiteClockSync.Timeline
             return Changed(before);
         }
 
-        /// <summary>相手から受けた状態を渡す。配る状態が変わったら true。</summary>
-        public bool OnPeerState(TimelineState peer)
+        /// <summary>
+        /// 相手から受けた状態を渡す。<paramref name="reply"/> は、自分の問い合わせへの応答なら true、相手からの即時通知なら false。
+        /// 配る状態が変わったら true。
+        /// </summary>
+        public bool OnPeerState(TimelineState peer, bool reply)
         {
             if (session == 0 || peer.ClockSession != session) return false;
             if (IsWritable)
             {
+                // 書き込める間は、自分の問い合わせへの応答でだけ追い越す。即時通知でも追い越すと、追い越しのたびに
+                // 相手へ通知が飛び、2台が往復の速さで追い越し合う。応答に限れば、追い越しは問い合わせ1回に1度まで。
+                if (!reply) return false;
                 // 相手も書き込んでいた。自分の内容を保ったまま、改訂番号で相手を追い越す。
                 // 同じ改訂番号で内容も同じなら、相手が写した自分の状態なので追い越さない（追い越すと2台の間で改訂番号が増え続ける）。
                 if (peer.Instance != state.Instance || peer.Revision < state.Revision) return false;

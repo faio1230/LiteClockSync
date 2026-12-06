@@ -141,17 +141,38 @@ namespace LiteClockSync.Timeline
         }
 
         // 次の4つは、相手と組んだホストが配る状態をまだ持たない間は InvalidOperationException を投げる。
+        // CurrentFrame と Position は、Clockがセッションを切り替えてから状態が追いつくまでの間（10msほど）も投げる。
         public bool Playing => State.Playing;
         public FrameRate FrameRate => State.Rate;
-        public long CurrentFrame => State.FrameAt(clock.Now);
+        public long CurrentFrame => Positioned(out double now).FrameAt(now);
         /// <summary>いまの位置。状態と時刻を1回ずつ読むので、フレーム、レート、再生中かどうか、端数つきの位置が食い違わない。</summary>
-        public TimelinePosition Position => State.ToPosition(clock.Now);
+        public TimelinePosition Position => Positioned(out double now).ToPosition(now);
 
-        /// <summary>いまの位置を読む。相手と組んだホストが配る状態をまだ持たない間は false。</summary>
+        /// <summary>
+        /// いまの位置を読む。相手と組んだホストが配る状態をまだ持たない間は false。
+        /// Clockがセッションを切り替えてから状態が追いつくまでの間（10msほど）も、別の系列の時刻と状態を混ぜないよう false。
+        /// </summary>
         public bool TryRead(out TimelinePosition position)
         {
-            if (!TryGetState(out var current)) { position = default; return false; }
-            position = current.ToPosition(clock.Now);
+            if (!TryGetPositionState(out var current, out double now)) { position = default; return false; }
+            position = current.ToPosition(now);
+            return true;
+        }
+
+        private TimelineState Positioned(out double now)
+        {
+            if (!TryGetPositionState(out var current, out now)) throw new InvalidOperationException("The timeline host has no state to serve yet.");
+            return current;
+        }
+
+        // 状態と、その状態と同じClockのセッションの時刻を読む。セッションが食い違えば false。
+        private bool TryGetPositionState(out TimelineState current, out double now)
+        {
+            if (!TryGetState(out current) || !clock.TryRead(out now, out ulong session, out _) || session != current.ClockSession)
+            {
+                now = 0;
+                return false;
+            }
             return true;
         }
 
@@ -382,7 +403,8 @@ namespace LiteClockSync.Timeline
             foreach (var target in targets) SendTo(packet, target);
         }
 
-        // 相手のTimelineのホストへ PeerPollSeconds ごとに問い合わせ、届いた状態（応答と即時通知）を写す。
+        // 相手のTimelineのホストへ PeerPollSeconds ごとに問い合わせ、届いた状態（応答と即時通知）を規則に渡す。
+        // 応答は Sequence が0でなく、即時通知は0。書き込める間は応答でだけ追い越す（TimelineRedundancy.OnPeerState）。
         // Clockの読みは TickMilliseconds ほどの間隔で渡す（相手と通信できなくても昇格を見逃さない）。
         private void PeerLoop()
         {
@@ -413,7 +435,7 @@ namespace LiteClockSync.Timeline
                             {
                                 Buffer.BlockCopy(buffer, 0, packet, 0, TimelinePacket.Size);
                                 if (TimelinePacket.TryDecode(packet, out var received) && received.Type == TimelinePacket.State)
-                                    MirrorPeer(received.Body);
+                                    MirrorPeer(received.Body, received.Sequence != 0);
                             }
                         }
                     }
@@ -429,12 +451,12 @@ namespace LiteClockSync.Timeline
             finally { peerSocket!.Dispose(); }
         }
 
-        private void MirrorPeer(TimelineState peer)
+        private void MirrorPeer(TimelineState peer, bool reply)
         {
             bool changedState;
             lock (gate)
             {
-                changedState = redundancy!.OnPeerState(peer);
+                changedState = redundancy!.OnPeerState(peer, reply);
                 if (changedState) state = redundancy.State;
             }
             if (changedState) SignalPush();

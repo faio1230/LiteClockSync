@@ -136,11 +136,16 @@ namespace LiteClockSync.Timeline
             Completion = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
-        /// <summary><paramref name="host"/> の <see cref="TimelineHost"/> に接続する。時刻は <paramref name="clock"/> の共通時計を使う。</summary>
+        /// <summary>
+        /// <paramref name="host"/> の <see cref="TimelineHost"/> に接続する。時刻は <paramref name="clock"/> の共通時計を使う。
+        /// <paramref name="clock"/> の候補が1つでなければ <see cref="ArgumentException"/>。
+        /// </summary>
         public static TimelineClient Connect(LiteClockSyncClient clock, IPEndPoint host, TimelineClientOptions? options = null)
         {
             if (clock == null) throw new ArgumentNullException(nameof(clock));
             if (host == null) throw new ArgumentNullException(nameof(host));
+            if (clock.Hosts.Count != 1)
+                throw new ArgumentException("Pass one timeline host for each host candidate of the clock, in the same order.", nameof(host));
             options = options ?? new TimelineClientOptions();
             options.Validate();
             return new TimelineClient(clock, new[] { host }, options);

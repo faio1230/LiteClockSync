@@ -284,11 +284,13 @@ foreach (HostCandidateStatus host in clock.Hosts)
 
 - 相手を設定したホストの`Start`はすぐに返ります。役割が決まるまでは`IsReady`がfalse、`SessionId`が0、`Role`が`Following`で、`Now`は`InvalidOperationException`を投げ、`TryRead`はfalseを返します。
 - 写す状態をまだ受けていないTimelineのホストでは、`Position`・`CurrentFrame`・`Playing`・`FrameRate`が`InvalidOperationException`を投げ、`TryRead(out position)`はfalseを返します。
-- 候補が1つのクライアントは今までと同じ動きをします。`FailoverAfter`と`StandbyPollInterval`の範囲は、候補が2つ以上のときだけ確かめます。
+- 候補が1つのクライアントが送るパケットと送る間隔は、今までと同じです。違うのは、これまで通信スレッドを終わらせて`Completion`を失敗にしていたソケットのエラーでも止まらず、応答がなかったものとして動き続けることだけです。`FailoverAfter`と`StandbyPollInterval`の範囲は、候補が2つ以上のときだけ確かめます。
 
 ### 操作の出し先はアプリが決める
 
 LCSは再生・停止などの操作を相手のホストへ転送しません。主のホストが止まったこと、予備が昇格したこと、書き込めるようになったことを、Clockの`RoleChanged`とTimelineの`WritableChanged`で知らせるだけです。アプリはこれらを受けて、操作の出し先を決めます（予備のホストの上で操作を続ける、別のPCの操作アプリへ知らせる、など）。
+
+Timelineの操作（`Play`・`Stop`・`Locate`）は、Clockの`RoleChanged`ではなく、Timelineの`WritableChanged`か`IsWritable`を見て出してください。Timelineの書き込めるかどうかは、Clockの役割の変化から最大で10msほど遅れて変わります。そのため、`RoleChanged`の処理の中で`Play()`を呼ぶと、まだ書き込めず`InvalidOperationException`になることがあります。また、役割が変わる瞬間に行った書き込みは、相手の状態が優先されて捨てられることがあります。
 
 再生機の出力をスイッチャー（ATEM、vMix、OSCで操作する機器など）で切り替える場合も、LCSは検知して知らせるだけです。スイッチャーへの送信は、このリポジトリには含まず、別のリポジトリのアダプタで行います。
 

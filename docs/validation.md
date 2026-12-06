@@ -2,7 +2,7 @@
 
 ## 自動テスト
 
-テストは.NET 8の実行プログラムです。`dotnet run --project tests/LiteClockSync.Tests -c Release`で実行します。現在、Clock（共通時計）の11項目、Timeline層の13項目、Heartbeat層の16項目、ホストの冗長化の33項目、合わせて73項目を検証しています。成功すると最後に`All 73 tests passed.`と表示します。
+テストは.NET 8の実行プログラムです。`dotnet run --project tests/LiteClockSync.Tests -c Release`で実行します。現在、Clock（共通時計）の11項目、Timeline層の13項目、Heartbeat層の16項目、ホストの冗長化の35項目、合わせて75項目を検証しています。成功すると最後に`All 75 tests passed.`と表示します。
 
 Clock（共通時計）は次の11項目です。
 

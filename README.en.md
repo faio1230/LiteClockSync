@@ -297,11 +297,13 @@ foreach (HostCandidateStatus host in clock.Hosts)
 
 - `Start` on a host with a peer returns at once. Until the role is decided, `IsReady` is false, `SessionId` is 0, `Role` is `Following`, `Now` throws `InvalidOperationException`, and `TryRead` returns false.
 - On a Timeline host that has not yet received a state to mirror, `Position`, `CurrentFrame`, `Playing` and `FrameRate` throw `InvalidOperationException`, and `TryRead(out position)` returns false.
-- A client with one candidate behaves as before. The ranges of `FailoverAfter` and `StandbyPollInterval` are checked only with two or more candidates.
+- A client with one candidate sends the same packets at the same intervals as before. The one difference is that socket errors which used to end its communication thread and fault `Completion` no longer stop it; it treats them as a missing response and keeps running. The ranges of `FailoverAfter` and `StandbyPollInterval` are checked only with two or more candidates.
 
 ### The application decides where operations go
 
 LCS does not forward operations such as play and stop to the other host. It only reports, through the Clock's `RoleChanged` and the Timeline's `WritableChanged`, that the primary host stopped, that the backup was promoted, and that it can now be written to. The application decides where to send operations from these events (keep operating on the backup host, notify a control application on another computer, and so on).
+
+Drive Timeline operations (`Play`, `Stop`, `Locate`) from the Timeline's `WritableChanged` or `IsWritable`, not from the Clock's `RoleChanged`. Whether the Timeline can be written to changes up to about 10 ms after the Clock's role changes, so calling `Play()` inside a `RoleChanged` handler can throw `InvalidOperationException` because the timeline is not writable yet. A write made at the moment the role changes can also be discarded in favour of the peer's state.
 
 When playback outputs are switched with a switcher (ATEM, vMix, devices controlled over OSC, and so on), LCS likewise only detects and reports. Sending to switchers is not part of this repository; it is done by separate adapters in other repositories.
 

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using LiteClockSync;
+using LiteClockSync.Timeline;
 
 internal static class RedundancyTests
 {
@@ -132,6 +133,59 @@ internal static class RedundancyTests
     {
         client.Dispose();
         await Within(client.Completion, 2000, "client Completion after Dispose");
+    }
+
+    // 停止中・30fpsのタイムラインの状態。
+    static TimelineState S(ulong session, ulong instance, ulong revision, long frame) =>
+        new TimelineState(session, instance, revision, false, FrameRate.Fps30, frame, 0);
+
+    static bool SameContent(TimelineState a, TimelineState b) => a.Playing == b.Playing && a.Rate.Equals(b.Rate) &&
+        a.AnchorFrame == b.AnchorFrame && a.AnchorHostNanoseconds == b.AnchorHostNanoseconds;
+
+    // セッション7の Following で、インスタンス3・改訂番号6・フレーム300の状態を写している個体。
+    static TimelineRedundancy Mirroring(ulong newInstance = 42)
+    {
+        var r = new TimelineRedundancy(FrameRate.Fps30, 0, () => newInstance);
+        r.OnClock(true, HostRole.Following, 7, 10);
+        r.OnPeerState(S(7, 3, 5, 100));
+        r.OnPeerState(S(7, 3, 6, 300));
+        Check(r.HasState && !r.IsWritable && r.State.Revision == 6, "setup: mirroring");
+        return r;
+    }
+
+    static ClientOptions FastClock() => new ClientOptions
+    { PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), MinimumSamples = 2 };
+
+    // 即時通知の試験用。問い合わせは2秒ごとなので、それより速く届いたものは通知による。
+    static TimelineClientOptions SlowPoll() => new TimelineClientOptions
+    { PollInterval = TimeSpan.FromSeconds(2), FreewheelAfter = TimeSpan.FromSeconds(10) };
+
+    // タイムラインの問い合わせを送り、Sequence が sequence の状態パケットを待つ。来なければ null。
+    static TimelinePacket? TimelineReply(UdpClient udp, IPEndPoint host, ulong sequence, int milliseconds)
+    {
+        var query = TimelinePacket.NewQuery(sequence).Encode();
+        udp.Send(query, query.Length, host);
+        return ReceiveState(udp, p => p.Sequence == sequence, milliseconds);
+    }
+
+    // 条件に合う状態パケットを待つ。来なければ null。
+    static TimelinePacket? ReceiveState(UdpClient udp, Func<TimelinePacket, bool> match, int milliseconds)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            int left = milliseconds - (int)watch.ElapsedMilliseconds;
+            if (left <= 0) return null;
+            udp.Client.ReceiveTimeout = left;
+            try
+            {
+                var remote = new IPEndPoint(IPAddress.Any, 0);
+                var bytes = udp.Receive(ref remote);
+                if (TimelinePacket.TryDecode(bytes, out var p) && p.Type == TimelinePacket.State && match(p)) return p;
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { return null; }
+            catch (SocketException) { }
+        }
     }
 
     public static async Task<int> RunAsync()
@@ -741,6 +795,185 @@ internal static class RedundancyTests
                 Check(client.CurrentHostIndex == 0 && !client.Hosts[1].Responding, "stays on the live host");
             }
             finally { await Close(client); }
+        });
+
+        Test("timeline redundancy: mirrors the peer state and refuses writes", () =>
+        {
+            var r = new TimelineRedundancy(FrameRate.Fps30, 0, () => 42);
+            r.OnClock(true, HostRole.Following, 7, 10);
+            Check(!r.HasState && !r.IsWritable, "nothing to serve before a peer state");
+            Throws<InvalidOperationException>(() => r.Write(true, FrameRate.Fps30, 0, 10), "Write while Following");
+            Check(r.OnPeerState(S(7, 3, 5, 100)), "first peer state adopted");
+            Check(r.HasState && !r.IsWritable && r.State.Instance == 3 && r.State.Revision == 5 && r.State.AnchorFrame == 100 &&
+                r.State.ClockSession == 7, "mirrored state");
+            Check(!r.OnPeerState(S(7, 3, 4, 200)) && r.State.Revision == 5 && r.State.AnchorFrame == 100, "older revision ignored");
+            Check(r.OnPeerState(S(7, 3, 6, 300)) && r.State.Revision == 6 && r.State.AnchorFrame == 300, "newer revision adopted");
+            Check(!r.OnPeerState(S(8, 3, 7, 400)) && r.State.Revision == 6 && r.State.ClockSession == 7, "other clock session ignored");
+            Check(r.OnPeerState(S(7, 4, 1, 500)) && r.State.Instance == 4 && r.State.Revision == 1, "another instance adopted");
+            Throws<InvalidOperationException>(() => r.Write(true, FrameRate.Fps30, 0, 10), "Write while mirroring");
+        });
+
+        Test("timeline redundancy: promotion keeps the instance and jumps the revision", () =>
+        {
+            var r = Mirroring();
+            var mirrored = r.State;
+            Check(r.OnClock(true, HostRole.Reference, 7, 11), "promotion reported");
+            Check(r.IsWritable && r.HasState && r.State.Instance == 3 && r.State.Revision == 1_000_006 && r.State.ClockSession == 7, "promoted state");
+            Check(SameContent(r.State, mirrored), "content kept");
+            Check(r.Write(true, FrameRate.Fps30, 300, 11), "Write reported");
+            Check(r.State.Revision == 1_000_007 && r.State.Instance == 3 && r.State.Playing, "written state");
+
+            var n = new TimelineRedundancy(FrameRate.Fps30, 42, () => 99);
+            Check(!n.OnClock(false, HostRole.Following, 0, 0) && !n.HasState && !n.IsWritable, "not ready");
+            Check(n.OnClock(true, HostRole.Reference, 7, 11), "fresh start reported");
+            Check(n.IsWritable && n.HasState && n.State.ClockSession == 7 && n.State.Instance == 99 && n.State.Revision == 1 &&
+                !n.State.Playing && n.State.AnchorFrame == 42 && n.State.AnchorHostNanoseconds == 11_000_000_000 &&
+                n.State.Rate.Equals(FrameRate.Fps30), "fresh state");
+        });
+
+        Test("timeline redundancy: revisions never go back after both hosts were writable", () =>
+        {
+            var a = Mirroring(); var b = Mirroring();
+            a.OnClock(true, HostRole.Reference, 7, 11); b.OnClock(true, HostRole.Reference, 7, 11);
+            for (int i = 1; i <= 2; i++) a.Write(true, FrameRate.Fps30, 1000 + i, 12);
+            var served = new List<ulong> { b.State.Revision };
+            for (int i = 1; i <= 5; i++) { b.Write(false, FrameRate.Fps30, 2000 + i, 12); served.Add(b.State.Revision); }
+            var aOld = a.State;
+            Check(aOld.Revision == 1_000_008 && b.State.Revision == 1_000_011, $"revisions {aOld.Revision} and {b.State.Revision}");
+
+            Check(a.OnPeerState(b.State), "A overtakes B");
+            Check(a.State.Revision == b.State.Revision + 1_000_000 && a.State.Instance == 3 && SameContent(a.State, aOld), "A keeps its content");
+            Check(!a.OnPeerState(b.State) && a.State.Revision == b.State.Revision + 1_000_000, "a lower revision does not move A");
+            // B が写して送り返した A 自身の状態（同じ改訂番号・同じ内容）では追い越さない。内容が違えば追い越す。
+            var echo = a.State;
+            Check(!a.OnPeerState(echo) && a.State.Revision == echo.Revision, "A's own state echoed back does not move A");
+            var clash = new TimelineState(7, 3, echo.Revision, true, FrameRate.Fps30, 9999, 0);
+            Check(a.OnPeerState(clash) && a.State.Revision == echo.Revision + 1_000_000 && SameContent(a.State, aOld), "same revision, other content");
+
+            var bLast = b.State;
+            Check(b.OnClock(true, HostRole.Following, 7, 13), "B no longer writable");
+            Check(!b.IsWritable && b.HasState && b.State.Revision == bLast.Revision && SameContent(b.State, bLast), "B keeps serving its last state");
+            served.Add(b.State.Revision);
+            Check(!b.OnPeerState(aOld) && b.State.Revision == bLast.Revision && SameContent(b.State, bLast), "A's old state is not served");
+            served.Add(b.State.Revision);
+            Check(b.OnPeerState(a.State) && b.State.Revision == a.State.Revision && SameContent(b.State, aOld), "B serves A's new state");
+            served.Add(b.State.Revision);
+            Throws<InvalidOperationException>(() => b.Write(true, FrameRate.Fps30, 0, 13), "B refuses writes");
+            a.Write(false, FrameRate.Fps30, 3000, 14);
+            Check(b.OnPeerState(a.State) && b.State.Revision == a.State.Revision && b.State.AnchorFrame == 3000, "B follows A's write");
+            served.Add(b.State.Revision);
+            for (int i = 1; i < served.Count; i++) Check(served[i] >= served[i - 1], $"B's served revision went back: {string.Join(", ", served)}");
+        });
+
+        Test("timeline redundancy: a new clock session drops the state", () =>
+        {
+            var r = Mirroring();
+            Check(r.OnClock(true, HostRole.Following, 9, 20), "drop reported");
+            Check(!r.HasState && !r.IsWritable, "state dropped");
+            Check(!r.OnPeerState(S(7, 3, 7, 100)) && !r.HasState, "the old session is not mirrored");
+            Check(r.OnPeerState(S(9, 5, 2, 100)) && r.State.ClockSession == 9 && r.State.Instance == 5, "the new session is mirrored");
+
+            var w = Mirroring(77);
+            w.OnClock(true, HostRole.Reference, 7, 11);
+            Check(w.OnClock(true, HostRole.Reference, 9, 20), "new session while Reference");
+            Check(w.IsWritable && w.State.ClockSession == 9 && w.State.Instance == 77 && w.State.Revision == 1 && w.State.AnchorFrame == 0, "fresh state on the new session");
+        });
+
+        await AsyncTest("standby timeline mirrors the primary, relays pushes and refuses writes", async () =>
+        {
+            // 0: 主のClock、1: 予備のClock、2: 主のTimeline、3: 予備のTimeline
+            var ports = FreeEndpoints(4);
+            LiteClockSyncHost? primaryClock = null, standbyClock = null;
+            TimelineHost? primaryTimeline = null, standbyTimeline = null;
+            LiteClockSyncClient? clockClient = null;
+            TimelineClient? client = null;
+            try
+            {
+                primaryClock = LiteClockSyncHost.Start(ports[0], FastHost(ports[1], false));
+                await WaitReady(primaryClock);
+                primaryTimeline = TimelineHost.Start(primaryClock, ports[2], ports[3], FrameRate.Fps30);
+                standbyClock = LiteClockSyncHost.Start(ports[1], FastHost(ports[0], true));
+                await WaitReady(standbyClock);
+                standbyTimeline = TimelineHost.Start(standbyClock, ports[3], ports[2], FrameRate.Fps30);
+                var p = primaryTimeline; var s = standbyTimeline;
+                Check(p.IsWritable, "primary is writable");
+                p.Locate(500);
+                p.Play();
+                await Until(() => s.TryRead(out var position) && position.Playing && position.Frame >= 500, 3000);
+                Check(!s.IsWritable, "standby is not writable");
+                Check(s.State.Instance == p.State.Instance && s.State.Revision == p.State.Revision, "standby mirrors the primary");
+                Throws<InvalidOperationException>(() => s.Play(), "Play on the standby");
+                Throws<InvalidOperationException>(() => s.Locate(0), "Locate on the standby");
+                var before = s.State;
+                s.Report(true, 0, 0);
+                Check(s.State.Revision == before.Revision && s.State.AnchorFrame == before.AnchorFrame, "Report does nothing");
+
+                clockClient = LiteClockSyncClient.Connect(ports[1], FastClock());
+                client = TimelineClient.Connect(clockClient, ports[3], SlowPoll());
+                var c = client;
+                await Until(() => c.Status.State == TimelineSyncState.Locked, 5000);
+                ulong steady = p.State.Revision;
+                await Task.Delay(300);   // 問い合わせの直後を避ける
+                // 予備が写して送り返す状態で、主の改訂番号が進まない。
+                Check(p.State.Revision == steady && s.State.Revision == steady, $"revisions moved: primary {steady} -> {p.State.Revision}, standby {s.State.Revision}");
+                int changes = 0;
+                c.TimelineChanged += (_, __) => Interlocked.Increment(ref changes);
+                var watch = Stopwatch.StartNew();
+                p.Stop();
+                await Until(() => Volatile.Read(ref changes) > 0, 1000);
+                Check(watch.ElapsedMilliseconds < 500, $"stop reached the standby's client in {watch.ElapsedMilliseconds} ms");
+                await Until(() => c.TryRead(out var position, out _) && !position.Playing, 500);
+                Check(c.Status.Revision == p.State.Revision, $"client revision {c.Status.Revision}, primary {p.State.Revision}");
+            }
+            finally
+            {
+                client?.Dispose(); clockClient?.Dispose();
+                standbyTimeline?.Dispose(); primaryTimeline?.Dispose();
+                standbyClock?.Dispose(); primaryClock?.Dispose();
+            }
+        });
+
+        await AsyncTest("standby timeline answers nothing until it has mirrored a state", async () =>
+        {
+            // 0: 予備のClock、1: いない主のClock、2: 予備のTimeline、3: いない主のTimeline
+            var ports = FreeEndpoints(4);
+            var options = FastHost(ports[1], true);
+            // 応答がないことを確かめる時間を取るため、ProbeTime を長くする。
+            options.ProbeTime = TimeSpan.FromMilliseconds(1500);
+            using var clock = LiteClockSyncHost.Start(ports[0], options);
+            using var host = TimelineHost.Start(clock, ports[2], ports[3], FrameRate.Fps30);
+            int becameWritable = 0, becameReadOnly = 0;
+            host.WritableChanged += (_, writable) => { if (writable) Interlocked.Increment(ref becameWritable); else Interlocked.Increment(ref becameReadOnly); };
+            Check(!host.IsWritable && !host.TryRead(out _), "nothing to serve");
+            Throws<InvalidOperationException>(() => _ = host.Position, "Position without a state");
+            Throws<InvalidOperationException>(() => _ = host.Playing, "Playing without a state");
+            host.Report(true, 0, 0);
+
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            Check(TimelineReply(udp, ports[2], 1, 400) == null, "no reply before the clock is Reference");
+            Check(!clock.IsReady, "the clock was not ready during the check");
+            await WaitReady(clock, 3000);
+            Check(clock.Role == HostRole.Reference, "clock is Reference");
+            await Until(() => host.IsWritable, 1000);
+            // 最初の問い合わせで覚えられているので、状態ができたときの通知が届く。
+            var push = ReceiveState(udp, p => p.Sequence == 0, 1000);
+            Check(push != null && push.Value.Body.ClockSession == clock.SessionId && push.Value.Body.Revision == 1, "push after the state was created");
+            var reply = TimelineReply(udp, ports[2], 2, 1000);
+            Check(reply != null && reply.Value.Body.ClockSession == clock.SessionId && reply.Value.Body.Revision == 1, "reply once Reference");
+            Check(host.TryRead(out var position) && !position.Playing && position.Frame == 0, "TryRead");
+            await Until(() => Volatile.Read(ref becameWritable) == 1, 1000);
+            await Task.Delay(100);
+            Check(Volatile.Read(ref becameWritable) == 1 && Volatile.Read(ref becameReadOnly) == 0, $"WritableChanged true {becameWritable}, false {becameReadOnly}");
+        });
+
+        await AsyncTest("timeline host rejects a mismatched clock", async () =>
+        {
+            var any = new IPEndPoint(IPAddress.Loopback, 0);
+            using (var alone = LiteClockSyncHost.Start(any))
+                Throws<ArgumentException>(() => TimelineHost.Start(alone, any, FreeEndpoints(1)[0], FrameRate.Fps30).Dispose(), "peer for a clock without a peer");
+            using (var paired = LiteClockSyncHost.Start(any, FastHost(FreeEndpoints(1)[0], false)))
+                Throws<ArgumentException>(() => TimelineHost.Start(paired, any, FrameRate.Fps30).Dispose(), "no peer for a clock with a peer");
+            await Task.CompletedTask;
         });
 
         return passed;

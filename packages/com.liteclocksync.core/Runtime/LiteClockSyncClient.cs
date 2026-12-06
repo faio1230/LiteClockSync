@@ -21,7 +21,10 @@ namespace LiteClockSync
         /// <see cref="PollInterval"/> の2倍以上1時間以下。既定は1秒。
         /// </summary>
         public TimeSpan FailoverAfter { get; set; } = TimeSpan.FromSeconds(1);
-        /// <summary>現在のホスト以外の候補へ問い合わせる間隔。候補が2つ以上のときだけ使う。10ms以上1分以下。既定は1秒。</summary>
+        /// <summary>
+        /// 現在のホスト以外の候補へ問い合わせる間隔。候補が2つ以上のときだけ使う。10ms以上1分以下。既定は1秒。
+        /// 現在のホストの応答が <see cref="FailoverAfter"/> の半分を超えて途絶えている間は、<see cref="PollInterval"/> ごとに問い合わせる。
+        /// </summary>
         public TimeSpan StandbyPollInterval { get; set; } = TimeSpan.FromSeconds(1);
 
         internal void Validate() => Validate(1);
@@ -49,8 +52,10 @@ namespace LiteClockSync
     /// </summary>
     public sealed class LiteClockSyncClient : IDisposable
     {
-        // 待ちの上限。切り替えの判定と、Dispose に気づくまでの遅れの上限になる。
+        // 候補が2つ以上のときの待ちの上限。切り替えの判定と、Dispose に気づくまでの遅れの上限になる。
         private const int MaxWaitMicroseconds = 20_000;
+        // 候補が1つで応答を待つ間の上限。今までの受信のタイムアウト（100ms）と同じ。
+        private const int SingleWaitMicroseconds = 100_000;
         private readonly MonotonicTime time = new MonotonicTime();
         private readonly IPEndPoint[] endpoints;
         private readonly UdpClient[] sockets;
@@ -167,6 +172,7 @@ namespace LiteClockSync
 
         // 1つのスレッドで全候補を回す。候補ごとに要求を1つまで待ち、応答か ResponseTimeout で終わったら、
         // 現在のホストなら PollInterval、ほかの候補なら StandbyPollInterval のあとに次を送る。
+        // ただし現在のホストの沈黙が FailoverAfter の半分を超えている間は、ほかの候補へも PollInterval ごとに送る。
         // どの候補の応答待ちも、ほかの候補の送受信を止めない。
         private void Run()
         {
@@ -175,7 +181,9 @@ namespace LiteClockSync
             var ids = new ulong[n];
             var t1s = new long[n];
             var deadlines = new double[n];
-            var nextSend = new double[n];
+            // 最後のやりとりが終わった時刻（応答、ResponseTimeout、送信の失敗）。次の送信はここから間隔を数える。
+            var lastDone = new double[n];
+            for (int i = 0; i < n; i++) lastDone[i] = double.NegativeInfinity;
             // 48バイトより長いデータグラムを区別できるよう1バイト多く受ける。
             byte[] buffer = new byte[Packet.Size + 1], packet = new byte[Packet.Size];
             var readable = new List<Socket>(n);
@@ -184,17 +192,28 @@ namespace LiteClockSync
                 while (!stop.IsSet)
                 {
                     int current;
-                    lock (gate) { current = selector.Current; }
+                    bool overdue;
                     double now = time.Seconds;
+                    lock (gate) { current = selector.Current; overdue = selector.CurrentOverdue(now); }
+                    double standby = overdue ? pollInterval : standbyPollInterval;
+                    double wake = double.PositiveInfinity;
                     for (int i = 0; i < n; i++)
                     {
-                        if (waiting[i] && now > deadlines[i]) { waiting[i] = false; nextSend[i] = now + Interval(i, current); }
-                        if (!waiting[i] && now >= nextSend[i]) Send(i, current, waiting, ids, t1s, deadlines, nextSend);
+                        if (waiting[i] && now > deadlines[i]) { waiting[i] = false; lastDone[i] = now; }
+                        if (!waiting[i] && now >= lastDone[i] + (i == current ? pollInterval : standby))
+                            Send(i, waiting, ids, t1s, deadlines, lastDone);
+                        wake = Math.Min(wake, waiting[i] ? deadlines[i] : lastDone[i] + (i == current ? pollInterval : standby));
                     }
 
-                    double wake = double.PositiveInfinity;
-                    for (int i = 0; i < n; i++) wake = Math.Min(wake, waiting[i] ? deadlines[i] : nextSend[i]);
-                    int microseconds = (int)Math.Max(0, Math.Min(MaxWaitMicroseconds, (wake - time.Seconds) * 1e6));
+                    double wait = Math.Max(0, wake - time.Seconds);
+                    // 候補が1つで応答を待っていなければ、受けるものはないので次の送信まで眠る（Dispose ですぐ起きる）。
+                    if (n == 1 && !waiting[0])
+                    {
+                        stop.Wait(TimeSpan.FromSeconds(wait));
+                        continue;
+                    }
+                    // 候補が1つなら、今までの受信の待ち（100ms）と同じ上限で起きる。2つ以上なら切り替えの判定のため20msで起きる。
+                    int microseconds = (int)Math.Min(n == 1 ? SingleWaitMicroseconds : MaxWaitMicroseconds, wait * 1e6);
                     readable.Clear();
                     readable.AddRange(raws);
                     try { Socket.Select(readable, null, null, microseconds); }
@@ -220,7 +239,7 @@ namespace LiteClockSync
                             }
                             // モデルに入れるのは現在のホストの応答だけ。
                             if (i == current) Clock.Add(reply.Session, t1s[i] / 1e9, reply.T2 / 1e9, reply.T3 / 1e9, t4);
-                            nextSend[i] = t4 + Interval(i, current);
+                            lastDone[i] = t4;
                         }
                         catch (SocketException) when (!stop.IsSet) { }
                     }
@@ -229,7 +248,7 @@ namespace LiteClockSync
                     if (change != null)
                     {
                         // 移った先にはすぐ問い合わせる。
-                        if (!waiting[next]) nextSend[next] = Math.Min(nextSend[next], time.Seconds);
+                        if (!waiting[next]) lastDone[next] = double.NegativeInfinity;
                         Raise(change);
                     }
                 }
@@ -247,9 +266,7 @@ namespace LiteClockSync
             }
         }
 
-        private double Interval(int index, int current) => index == current ? pollInterval : standbyPollInterval;
-
-        private void Send(int i, int current, bool[] waiting, ulong[] ids, long[] t1s, double[] deadlines, double[] nextSend)
+        private void Send(int i, bool[] waiting, ulong[] ids, long[] t1s, double[] deadlines, double[] lastDone)
         {
             ulong id = unchecked(++sequence);
             byte[] request = new Packet(1, id, 0, 0).Encode();
@@ -262,7 +279,7 @@ namespace LiteClockSync
                 deadlines[i] = time.Seconds + timeout;
             }
             // 送れなければ（回線が落ちている、宛先に届かないなど）、応答がなかったものとして次の間隔を待つ。
-            catch (SocketException) when (!stop.IsSet) { waiting[i] = false; nextSend[i] = time.Seconds + Interval(i, current); }
+            catch (SocketException) when (!stop.IsSet) { waiting[i] = false; lastDone[i] = time.Seconds; }
         }
 
         // 切り替えの規則を当て、移ったら通知を返す（next は移った先の番号）。移った先のセッションIDが時計と同じなら、測定の窓だけを捨てて読みを続ける。

@@ -72,18 +72,28 @@ namespace LiteClockSync
             sessions[index] = session; this.flags[index] = flags;
         }
 
+        // 現在のホストの最後の応答（なければ現在のホストに決めた時刻）からの秒数。
+        private double CurrentSilence(double local) => local - Math.Max(lastReply[Current], currentSince);
+
         /// <summary>
-        /// 現在のホストの最後の応答（なければ現在のホストに決めた時刻）から failoverAfter を超え、ほかに応答している候補があれば移る。
-        /// 移る先は、セッションIDが modelSession と同じ候補のうち番号の小さいもの、なければ応答している候補のうち番号の小さいもの。
+        /// 現在のホストの沈黙が failoverAfter の半分を超えたか。超えている間、クライアントはほかの候補へも PollInterval ごとに問い合わせ、
+        /// 生きている候補が切り替えの時点で failoverAfter の半分より新しい応答を持つようにする。
+        /// </summary>
+        public bool CurrentOverdue(double local) => CurrentSilence(local) > failoverAfter / 2;
+
+        /// <summary>
+        /// 現在のホストの沈黙が failoverAfter を超え、最後の応答が failoverAfter の半分より新しい候補があれば移る。
+        /// 移る先は、そのうちセッションIDが modelSession と同じ候補の番号の小さいもの、なければ番号の小さいもの。
+        /// 全ホストが同時に止まった場合は、どの候補の応答もその時点で failoverAfter の半分より古いので動かない。
         /// </summary>
         public bool Tick(double local, ulong modelSession, out int previous)
         {
             previous = Current;
-            if (local - Math.Max(lastReply[Current], currentSince) <= failoverAfter) return false;
+            if (CurrentSilence(local) <= failoverAfter) return false;
             int sameSession = -1, any = -1;
             for (int i = 0; i < lastReply.Length; i++)
             {
-                if (i == Current || local - lastReply[i] > standbyWindow) continue;
+                if (i == Current || !(lastReply[i] > local - failoverAfter / 2)) continue;
                 if (any < 0) any = i;
                 if (sameSession < 0 && modelSession != 0 && sessions[i] == modelSession) sameSession = i;
             }

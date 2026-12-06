@@ -518,7 +518,9 @@ internal static class RedundancyTests
             Check(!st1.IsCurrent && st1.Responding && st1.Role == HostRole.Following && st1.Secondary && st1.SessionId == 7, "status of 1");
             Near(st1.SecondsSinceReply, 0.1, 1e-9, "seconds since reply");
             // 0番の最後の応答は2.0秒。1番は応答を続ける。
+            Check(!s.CurrentOverdue(2.4) && s.CurrentOverdue(2.51), "overdue after half of failoverAfter");
             s.OnReply(1, 2.5, 7, Packet.FlagFollowing);
+            s.OnReply(1, 2.75, 7, Packet.FlagFollowing);
             Check(!s.Tick(2.9, 7, out _) && s.Current == 0, "0.9 s after the last reply");
             Check(s.Tick(3.01, 7, out previous) && s.Current == 1 && previous == 0, "moves after 1.0 s");
             Check(s.Status(1, ep1, 3.01).IsCurrent && !s.Status(0, ep0, 3.01).IsCurrent, "IsCurrent moved");
@@ -538,6 +540,18 @@ internal static class RedundancyTests
             o.Start(0); o.OnReply(0, 0.5, 7, 0); o.OnReply(1, 0.5, 7, 0);
             Check(!o.Tick(3.6, 7, out _) && o.Current == 0, "stale candidate");
             Check(!o.Tick(1000, 7, out _) && o.Current == 0, "still no responding candidate");
+            // 1番の応答が failoverAfter の半分より古ければ、表示の上で応答していても移らない。
+            var h = new HostSelector(2, 1, 1);
+            h.Start(0); h.OnReply(0, 1.0, 7, 0); h.OnReply(1, 1.4, 7, 0);
+            Check(h.Status(1, ep1, 2.01).Responding, "displayed as responding");
+            Check(!h.Tick(2.01, 7, out _) && h.Current == 0, "too old to fail over to");
+
+            // 両方が時刻2まで応答し、そのあと何も応答しなければ、10秒の間どこへも動かない。
+            var all = new HostSelector(2, 1, 1);
+            all.Start(0);
+            for (int i = 1; i <= 8; i++) { all.OnReply(0, i * 0.25, 7, 0); all.OnReply(1, i * 0.25, 7, 0); }
+            for (int ms = 2010; ms <= 12000; ms += 10)
+                Check(!all.Tick(ms / 1000.0, 7, out _) && all.Current == 0, $"moved at {ms / 1000.0} s after every host stopped");
         });
 
         Test("host selector: prefers a candidate on the same session", () =>
@@ -674,11 +688,11 @@ internal static class RedundancyTests
                 two.CurrentHostChanged += (_, e) => Interlocked.Increment(ref changes);
                 await WaitSync(two);
                 await Until(() => two.Hosts[1].Responding, 2000);
-                // 予備が先に止まったと分かってから現在のホストを止め、どちらへも移れないようにする。
-                b.Dispose();
-                await Until(() => !two.Hosts[1].Responding, 2000);
-                a.Dispose();
+                // 両方を同時に止める。どちらも応答していないので、どこへも移らない。
+                a.Dispose(); b.Dispose();
                 await Until(() => two.Clock.Status.State == SyncState.Holdover, 3000);
+                // 全候補の応答が FailoverAfter の数倍古くなるまで待っても移らない。
+                await Task.Delay(1000);
                 Check(two.CurrentHostIndex == 0 && Volatile.Read(ref changes) == 0, "stays on the current host");
                 Check(!two.Hosts[0].Responding && !two.Hosts[1].Responding, "nothing responding");
                 double previous = two.Clock.Now;
@@ -693,6 +707,17 @@ internal static class RedundancyTests
             var other = new IPEndPoint(IPAddress.Loopback, 10);
             var single = LiteClockSyncClient.Connect(any, slow);
             await Close(single);
+
+            // 候補が1つで、応答しない相手の応答を待っている間も、Dispose ですぐ止まる。
+            using (var sink = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                var waiting = LiteClockSyncClient.Connect((IPEndPoint)sink.Client.LocalEndPoint!, new ClientOptions
+                { ResponseTimeout = TimeSpan.FromSeconds(10), StaleAfter = TimeSpan.FromSeconds(20) });
+                await Task.Delay(200);
+                var watch = Stopwatch.StartNew();
+                await Close(waiting);
+                Check(watch.ElapsedMilliseconds < 500, $"stopped {watch.ElapsedMilliseconds} ms after Dispose");
+            }
             Throws<ArgumentOutOfRangeException>(() => LiteClockSyncClient.Connect(new[] { any, other }, slow).Dispose(), "FailoverAfter shorter than PollInterval x2");
             Throws<ArgumentOutOfRangeException>(() => LiteClockSyncClient.Connect(new[] { any, other }, new ClientOptions { StandbyPollInterval = TimeSpan.FromMilliseconds(5) }).Dispose(), "StandbyPollInterval");
             Throws<ArgumentException>(() => LiteClockSyncClient.Connect(Array.Empty<IPEndPoint>()).Dispose(), "empty");

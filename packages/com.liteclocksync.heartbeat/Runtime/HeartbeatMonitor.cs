@@ -62,7 +62,8 @@ namespace LiteClockSync.Heartbeat
     /// </summary>
     public sealed class HeartbeatMonitor : IDisposable
     {
-        private const int ReceiveTimeoutMilliseconds = 100;
+        private const int StopCheckMilliseconds = 100;
+        private const int ReceiveBufferSize = 2048;
         private static readonly long EvaluatePeriod = Stopwatch.Frequency * 2 / 1000;
 
         private readonly Socket socket;
@@ -82,6 +83,7 @@ namespace LiteClockSync.Heartbeat
         /// <summary>
         /// 相手の状態が変わったとき、または相手が起動し直したときに、判定スレッドから呼ばれる。
         /// ハンドラーが投げた例外は捨て、判定は続ける。ハンドラーが長く止まると、その間の判定が遅れる。
+        /// <see cref="Dispose"/> は判定スレッドの終わりを待たないので、<see cref="Dispose"/> の直後にいくつか届くことがある。
         /// </summary>
         public event EventHandler<PeerChangedEventArgs>? PeerChanged;
 
@@ -115,7 +117,6 @@ namespace LiteClockSync.Heartbeat
             try
             {
                 socket.Bind(listen);
-                socket.ReceiveTimeout = ReceiveTimeoutMilliseconds;
                 return new HeartbeatMonitor(socket, options ?? new HeartbeatMonitorOptions());
             }
             catch
@@ -160,29 +161,44 @@ namespace LiteClockSync.Heartbeat
 
         private void ReceiveLoop()
         {
-            // 40バイトより大きく取り、長すぎるパケットが切り詰められても40バイトにならないようにする。
-            var buffer = new byte[64];
-            EndPoint any = new IPEndPoint(LocalEndpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+            // パケットごとに確保しないよう、受信は1つの SocketAsyncEventArgs を使い回す（同期の ReceiveFrom は送信元の EndPoint を毎回作る）。
+            // バッファーは40バイトより十分大きく取り、ふつうの長さのパケットで MessageSize にならないようにする。長さは TryRead が確かめる。
+            var received = new ManualResetEventSlim(false);
+            var args = new SocketAsyncEventArgs();
+            args.SetBuffer(new byte[ReceiveBufferSize], 0, ReceiveBufferSize);
+            args.RemoteEndPoint = new IPEndPoint(LocalEndpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+            args.Completed += (sender, e) => received.Set();
+            bool pending = false;
             try
             {
                 while (!stop.IsSet)
                 {
-                    EndPoint remote = any;
-                    int length;
+                    received.Reset();
                     try
                     {
-                        length = socket.ReceiveFrom(buffer, ref remote);
+                        pending = socket.ReceiveFromAsync(args);
                     }
-                    catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+                    catch (ObjectDisposedException) when (stop.IsSet)
+                    {
+                        break;
+                    }
+                    if (pending)
+                    {
+                        // Dispose がソケットを閉じると、待っている受信は OperationAborted で終わる。念のため stop も一定間隔で確かめる。
+                        while (!received.Wait(StopCheckMilliseconds))
+                            if (stop.IsSet) return;
+                        pending = false;
+                    }
+                    if (args.SocketError != SocketError.Success)
                     {
                         if (stop.IsSet) break;
-                        if (ex is ObjectDisposedException) throw;
-                        // 時間切れは stop を確かめるため。ほかのエラー（ConnectionReset、MessageSize など）は捨てるが、続くときに空回りしないよう少し待つ。
-                        if (((SocketException)ex).SocketErrorCode != SocketError.TimedOut) stop.Wait(1);
+                        // エラー（ConnectionReset など）は捨てるが、続くときに空回りしないよう少し待つ。
+                        // 長すぎるパケット（MessageSize）は次の受信に影響しないので待たない。
+                        if (args.SocketError != SocketError.MessageSize) stop.Wait(1);
                         continue;
                     }
-                    if (!HeartbeatPacket.TryRead(buffer, length, out var packet)) continue;
-                    var address = ((IPEndPoint)remote).Address;
+                    if (!HeartbeatPacket.TryRead(args.Buffer!, args.BytesTransferred, out var packet)) continue;
+                    var address = ((IPEndPoint)args.RemoteEndPoint!).Address;
                     lock (gate)
                     {
                         if (stop.IsSet) break;
@@ -197,6 +213,8 @@ namespace LiteClockSync.Heartbeat
             finally
             {
                 socket.Dispose();
+                // 受信が終わっていないうちは、args を破棄しない（終わったときに使われる）。
+                if (!pending) args.Dispose();
                 ThreadFinished();
             }
         }

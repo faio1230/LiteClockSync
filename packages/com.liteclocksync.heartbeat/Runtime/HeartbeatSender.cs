@@ -162,7 +162,7 @@ namespace LiteClockSync.Heartbeat
 
         // 1周期分の送信。buffer の先頭40バイトを全宛先へ送る。接続済みの宛先への送信は確保しない（テストが確かめる）。
         // 1つの宛先への失敗（落ちた宛先の ConnectionReset、HostUnreachable など）は捨てて次の宛先へ進み、
-        // その宛先は経路やアドレスの変化から戻れるよう、1秒後に新しいソケットで接続し直す。送信スレッドだけが呼ぶ。
+        // その宛先は経路やアドレスの変化から戻れるよう、1秒後に新しいソケットで接続し直す。送信スレッドとテストだけが呼ぶ。
         internal void SendAll(byte[] buffer)
         {
             for (int i = 0; i < sockets.Length; i++)

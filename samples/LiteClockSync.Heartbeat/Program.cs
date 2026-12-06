@@ -167,23 +167,33 @@ async Task RunMeasure(IPEndPoint target, int intervalMs, int seconds)
         : $"Heartbeat measure: sending to {target} and a loopback copy to {local}, interval {intervalMs} ms, {seconds} s");
 
     var recorder = new ArrivalRecorder(socket, seconds * 1000 / intervalMs + 1000);
-    var cpuStart = Process.GetCurrentProcess().TotalProcessorTime;
-    var wall = Stopwatch.StartNew();
-    var sender = HeartbeatSender.Start(targets, new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(intervalMs) });
-    recorder.Instance = sender.Instance;
+    HeartbeatSender sender;
+    TimeSpan cpu;
+    double wallSeconds;
     try
     {
-        await Pause(TimeSpan.FromSeconds(seconds));
-        if (sender.Completion.IsCompleted) await sender.Completion;
+        var cpuStart = Process.GetCurrentProcess().TotalProcessorTime;
+        var wall = Stopwatch.StartNew();
+        sender = HeartbeatSender.Start(targets, new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(intervalMs) });
+        recorder.Instance = sender.Instance;
+        try
+        {
+            await Pause(TimeSpan.FromSeconds(seconds));
+            if (sender.Completion.IsCompleted) await sender.Completion;
+        }
+        finally
+        {
+            sender.Dispose();
+            await sender.Completion;
+        }
+        cpu = Process.GetCurrentProcess().TotalProcessorTime - cpuStart;
+        wallSeconds = wall.Elapsed.TotalSeconds;
     }
     finally
     {
-        sender.Dispose();
-        await sender.Completion;
+        // Stop the receive thread before the socket is disposed, also on an error path.
+        recorder.Stop();
     }
-    var cpu = Process.GetCurrentProcess().TotalProcessorTime - cpuStart;
-    double wallSeconds = wall.Elapsed.TotalSeconds;
-    recorder.Stop();
 
     var arrivals = recorder.Arrivals;
     var intervals = new double[Math.Max(0, arrivals.Length - 1)];

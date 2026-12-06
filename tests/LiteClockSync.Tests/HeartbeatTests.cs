@@ -323,6 +323,29 @@ internal static class HeartbeatTests
             Check(crowded.Snapshot(0).Length == 256, "at most 256 peers");
         });
 
+        Test("heartbeat tracker returns to Alive after a pause of the whole sender", () =>
+        {
+            var tracker = new PeerTracker(0.1, 0.1);
+            var changes = new List<PeerChangedEventArgs>();
+            var seen = new List<(PeerState from, PeerState to, int ms)>();
+            ulong sequence = 0, counter = 0;
+            for (int ms = 0; ms <= 700; ms += 8)
+            {
+                // 0〜96ms は送り、104〜496ms は送り手のプロセスごと止まる。止まっている間は counter も進まないので、
+                // 504ms の最初のパケットは止まる前と同じ counter を運ぶ。そのあとは counter が進む。
+                if (ms <= 96 || ms >= 504)
+                {
+                    if (ms <= 96 || ms > 504) counter++;
+                    tracker.Receive(PeerA, Packet(0, 1, ++sequence, counter, 8), ms / 1000.0);
+                }
+                tracker.Evaluate(ms / 1000.0, changes);
+                foreach (var c in changes) seen.Add((c.Previous, c.Current, ms));
+                changes.Clear();
+            }
+            var expected = new[] { (PeerState.Lost, PeerState.Alive, 0), (PeerState.Alive, PeerState.Lost, 200), (PeerState.Lost, PeerState.Alive, 504) };
+            Check(seen.SequenceEqual(expected), "transitions " + string.Join(", ", seen));
+        });
+
         Test("heartbeat tracker extends thresholds for slow senders", () =>
         {
             var tracker = new PeerTracker(0.1, null);
@@ -378,6 +401,46 @@ internal static class HeartbeatTests
             Throws<ArgumentOutOfRangeException>(() => HeartbeatMonitorOptions.ForFrameRate(0), "0 fps");
             Throws<ArgumentOutOfRangeException>(() => HeartbeatMonitorOptions.ForFrameRate(double.NaN), "NaN fps");
             Throws<ArgumentOutOfRangeException>(() => HeartbeatMonitorOptions.ForFrameRate(60, frames: 0), "0 frames");
+        });
+
+        Test("heartbeat monitor does not allocate per received packet", () =>
+        {
+            using var monitor = HeartbeatMonitor.Start(new IPEndPoint(IPAddress.Loopback, 0));
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            socket.Connect(monitor.LocalEndpoint);
+            var buffer = new byte[HeartbeatPacket.Size];
+            ulong sequence = 0;
+            void SendBurst(int count)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    sequence++;
+                    // 間隔を1秒と書き、間を置いても Lost・Stalled にならない（イベントで確保しない）ようにする。
+                    new HeartbeatPacket(0, 1, sequence, sequence, 0, 1000).Write(buffer);
+                    socket.Send(buffer, 0, HeartbeatPacket.Size, SocketFlags.None);
+                    // 受信バッファーがあふれないよう、ときどき間を置く。
+                    if (i % 50 == 49) Thread.Sleep(1);
+                }
+                Thread.Sleep(200);
+            }
+            // 相手の追加と Lost -> Alive のイベントは最初だけ確保するので、測る前に済ませる。
+            SendBurst(50);
+            const int Count = 1000;
+            // 受信は別スレッドなので、プロセス全体の確保量で測る。判定スレッドは状態が変わらない間は確保しない。
+            // ほかのスレッド（実行環境）がたまに確保するので、3回測って最小の回で判定する。パケットごとの確保なら毎回出る。
+            var rounds = new long[3];
+            for (int round = 0; round < rounds.Length; round++)
+            {
+                long before = GC.GetTotalAllocatedBytes(precise: true);
+                SendBurst(Count);
+                rounds[round] = GC.GetTotalAllocatedBytes(precise: true) - before;
+            }
+            var peer = monitor.Peers.Single();
+            Check(peer.Sequence == sequence && peer.LostPackets == 0, $"received all packets (sequence {peer.Sequence}, lost {peer.LostPackets})");
+            long allocated = rounds.Min();
+            Console.WriteLine($"INFO monitor receive allocated {string.Join(" / ", rounds)} bytes for {Count} packets per round (min {allocated / (double)Count:F2} B/packet)");
+            // .NET 8 での実測は1000パケットで数十バイト。1パケットあたり2バイトまでを許す（直す前は約145バイト）。
+            Check(allocated <= Count * 2, $"allocated {allocated} bytes for {Count} packets");
         });
 
         Test("heartbeat monitor follows a sender over loopback", () =>

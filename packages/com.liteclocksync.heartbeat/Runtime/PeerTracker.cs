@@ -115,7 +115,9 @@ namespace LiteClockSync.Heartbeat
                 if (packet.Sequence <= peer.Sequence) return;   // 古いか重複
                 ulong skipped = packet.Sequence - peer.Sequence - 1;
                 if (skipped > 0) peer.LostPackets = skipped >= (ulong)(long.MaxValue - peer.LostPackets) ? long.MaxValue : peer.LostPackets + (long)skipped;
-                if (packet.Counter != peer.Counter) peer.CounterChangedAt = now;
+                // Lost になるほど間が空いたら、counter の起点も取り直す。送り手のプロセスごと止まっていた場合、
+                // 戻って最初のパケットは止まる前と同じ counter を運ぶが、それで Stalled にはしない。
+                if (packet.Counter != peer.Counter || now - peer.LastPacketAt > LostThreshold(peer)) peer.CounterChangedAt = now;
             }
             else
             {
@@ -159,12 +161,15 @@ namespace LiteClockSync.Heartbeat
         private PeerState Judge(Peer peer, double now)
         {
             if (!peer.Seen) return PeerState.Lost;
-            // 間隔の長い送り手は、3周期分を待ってから Lost・Stalled にする（counter の変化もパケットごとにしか見えないため）。
-            double threePeriods = peer.IntervalMilliseconds * 3 / 1000.0;
-            if (now - peer.LastPacketAt > Math.Max(lostAfter, threePeriods)) return PeerState.Lost;
-            if (stallAfter.HasValue && now - peer.CounterChangedAt > Math.Max(stallAfter.Value, threePeriods)) return PeerState.Stalled;
+            if (now - peer.LastPacketAt > LostThreshold(peer)) return PeerState.Lost;
+            if (stallAfter.HasValue && now - peer.CounterChangedAt > Math.Max(stallAfter.Value, ThreePeriods(peer))) return PeerState.Stalled;
             return PeerState.Alive;
         }
+
+        // 間隔の長い送り手は、3周期分を待ってから Lost・Stalled にする（counter の変化もパケットごとにしか見えないため）。
+        private static double ThreePeriods(Peer peer) => peer.IntervalMilliseconds * 3 / 1000.0;
+
+        private double LostThreshold(Peer peer) => Math.Max(lostAfter, ThreePeriods(peer));
 
         private static PeerStatus ToStatus(Peer peer, double now) => new PeerStatus(
             peer.Address, peer.Channel, peer.State, peer.Seen, peer.Instance, peer.Sequence, peer.Counter, peer.Status,

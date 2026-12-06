@@ -1,5 +1,16 @@
 # 変更履歴
 
+## 0.3.0 — 未リリース
+
+- 機器が動いているかを知らせ合うHeartbeat層`LiteClockSync.Heartbeat`を追加（UPMパッケージ`com.liteclocksync.heartbeat`、.NET Standard 2.1プロジェクト`src/LiteClockSync.Heartbeat`）。ClockにもTimelineにも依存せず、コアとTimeline層のコードと通信形式は変更していません。
+- `HeartbeatSender`を追加。専用のスレッドから一定間隔（既定8ms、1ms〜1秒）で全宛先へ送ります。宛先ごとに接続済みのソケットを持ち、パケットごとにメモリを確保しません。接続や送信に失敗した宛先は1秒に1回まで接続し直し、ほかの宛先へは送り続けます。`Tick()`でcounterを進め、`SetStatus(uint)`で任意の値を載せられます。
+- `HeartbeatMonitor`を追加。送信元のIPアドレスとchannelの組ごとに`Alive`・`Stalled`・`Lost`を2msごとに判定し、変わると`PeerChanged`を出します。送り手の起動し直しには`Restarted`を付けます。既定のしきい値は`LostAfter`・`StallAfter`とも100msで、実際には相手の送信間隔の3倍との長いほうを使います。`Expect`による相手の登録、`Peers`による相手ごとの状態の読み出し、`HeartbeatMonitorOptions.ForFrameRate`に対応。
+- Heartbeatの通信仕様（40バイト固定、先頭`LCSH`、バージョン1、既定ポート45882）、推奨値、負荷の見積もり、この開発PCでの実測、限界を[docs/heartbeat-protocol.md](docs/heartbeat-protocol.md)に記載。
+- 送り手・受け手・送信間隔の測定のコンソールデモ`samples/LiteClockSync.Heartbeat`を追加。デモは状態を表示するだけで、何も切り替えません。
+- Heartbeat層のテスト14項目を追加（合計38項目）。ループバックでの結果は同一PCのもので、別PC間・実機での検知時間は測定していません。
+- READMEに、Clock・Timeline・Heartbeatの3層の構成を追加し、層の名前の表記を英語にそろえました。
+- CIのパッケージ作成にHeartbeat層を追加。
+
 ## 0.2.0 — タイムライン層
 
 - 共通時計の上で再生位置を配るタイムライン層`LiteClockSync.Timeline`を追加（UPMパッケージ`com.liteclocksync.timeline`、.NET Standard 2.1プロジェクト`src/LiteClockSync.Timeline`）。コアの公開APIだけを使い、コアのコードと通信形式は変更していません。

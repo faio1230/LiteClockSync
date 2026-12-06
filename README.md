@@ -4,11 +4,19 @@
 
 [English README](README.en.md) · [MITライセンス原文](LICENSE) · [ライセンス参考訳](docs/license-ja.md)
 
-LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。試作版 v0.2.0。
+LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量なライブラリ。試作版 v0.2.0（Heartbeat層は未リリースの0.3.0で追加）。
 
 純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。時刻の交換にはNTPやPTPでも使われている4つのタイムスタンプによる往復測定を使います。
 
-**試作段階です。** ホスト基準の共通時計と、その上で再生位置を配るタイムライン層（`LiteClockSync.Timeline`）を提供します。LTC／MTCを受け取って変換するアプリと組み合わせれば、LTC／MTCの再生位置をLAN内の機器へ配って同期再生する用途にも使えます。LTC同期より高精度であるという比較検証は行っていません。
+**試作段階です。** Lite Clock Sync（LCS）は次の3つの層からなります。層の名前は英語で書きます。
+
+| 層 | 役割 | 名前空間 / UPMパッケージ | 既定のUDPポート |
+|---|---|---|---|
+| Clock | ホストを基準にした共通時計を配る（コア） | `LiteClockSync` / `com.liteclocksync.core` | 45880 |
+| Timeline | Clockの上で、再生中かどうかと再生位置、フレームレートを配る | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
+| Heartbeat | 機器が動いているかを知らせ合い、停止を検知する。ClockにもTimelineにも依存しない | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
+
+タイムコード（時:分:秒:フレーム）は、Timelineの位置の表示形式の1つです。用途の例は、Unity、C#のアプリ、Unreal Engineなどでの同期再生です。LTC／MTCを受け取って変換するアプリと組み合わせれば、LTC／MTCの再生位置をLAN内の機器へ配って同期再生する用途にも使えます。LTC同期より高精度であるという比較検証は行っていません。
 
 ## 主な機能
 
@@ -17,8 +25,9 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 - 48バイトの要求と48バイトの応答によるUDP時刻交換。
 - 時刻差・周波数差の推定、遅延の大きい測定の除外、段階的な位相補正。
 - 同期状態の取得と、セッションIDによるホスト再起動の検出。
-- タイムライン層（`LiteClockSync.Timeline`）: 共通時計の上で、再生中かどうか・位置・フレームレートを配り、各クライアントで同じタイムコードを求める。状態が変わるとホストからすぐに知らせる。
-- コンソールサンプル、タイムコードのデモ、JSONL測定ツール、Unity UPMパッケージ。
+- Timeline層（`LiteClockSync.Timeline`）: 共通時計の上で、再生中かどうか・位置・フレームレートを配り、各クライアントで同じタイムコードを求める。状態が変わるとホストからすぐに知らせる。
+- Heartbeat層（`LiteClockSync.Heartbeat`）: 再生機などが一定間隔で小さなパケットを送り、受け手が相手ごとに`Alive`・`Stalled`・`Lost`を判定してイベントで知らせる。検知して知らせるだけで、切り替えはアプリが決める。
+- コンソールサンプル、タイムコードのデモ、Heartbeatのデモ、JSONL測定ツール、Unity UPMパッケージ。
 
 ## すぐ試す
 
@@ -105,7 +114,7 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 
 `RoundTripSeconds`は最後に採用した通信の往復遅延、`FrequencyCorrectionPpm`は推定した周波数補正、`PhaseCorrectionSeconds`はモデルが要求する位相補正量です。これらは実測の同期誤差やその上限ではありません。`AcceptedSamples` / `RejectedSamples`は時計モデルへ渡った測定の累計で、無応答・形式不正・ID不一致はこの棄却数に含みません。
 
-## タイムラインを配る
+## Timeline: 再生位置を配る
 
 `LiteClockSync.Timeline` は共通時計の上で「いまタイムコードのどこを再生しているか」をLAN内で配る層です。LTC／MTCで行っていたLAN内の同期再生を、この層の上に作ることを想定しています。ホストは「共通時計のこの時刻に、このフレームが始まる」という対応と、再生中かどうか、フレームレートを配ります。各クライアントは自分の共通時計の時刻からいまのフレームを計算します。
 
@@ -127,7 +136,7 @@ dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- hos
 dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.168.1.10
 ```
 
-ホストは時計（UDP `45880`）とタイムライン（UDP `45881`）を同時に起動し、停止中の状態でタイムコードを表示します。行の末尾には、直近3秒以内に問い合わせてきたクライアントの数を`clients 2`のように表示します。`Space`で再生と停止を切り替え、`R`で開始位置へ戻り、`Q`または`Ctrl+C`で終了します。クライアントはタイムコードと状態を表示し、`Ctrl+C`で終了します。起動から5秒たっても同期しないときは、ホストのIPとファイアウォールを確かめるよう標準エラー出力に1回だけ表示します。ホスト側のファイアウォールでは両方のポートの受信を許可してください。
+ホストはClock（UDP `45880`）とTimeline（UDP `45881`）を同時に起動し、停止中の状態でタイムコードを表示します。行の末尾には、直近3秒以内に問い合わせてきたクライアントの数を`clients 2`のように表示します。`Space`で再生と停止を切り替え、`R`で開始位置へ戻り、`Q`または`Ctrl+C`で終了します。クライアントはタイムコードと状態を表示し、`Ctrl+C`で終了します。起動から5秒たっても同期しないときは、ホストのIPとファイアウォールを確かめるよう標準エラー出力に1回だけ表示します。ホスト側のファイアウォールでは両方のポートの受信を許可してください。
 
 - フレームレートは`24`、`25`、`30`、`60`、`29.97df`（29.97fpsドロップフレーム）から選びます。既定は`30`、開始位置の既定は`01:00:00:00`です。`29.97df`では、開始位置のフレームの前の区切りに`:`と`;`のどちらも使えます。
 - キー操作にはネイティブのコンソールが必要です。入力をリダイレクトして起動すると、ホストはすぐに再生を始め、キーは読みません。
@@ -136,14 +145,14 @@ dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- cli
 
 ### C#から使う
 
-`src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj`を参照するか、後述の手順でローカルのNuGetパッケージを作成します。タイムライン層はコアの`LiteClockSyncHost`・`LiteClockSyncClient`と組み合わせて使います。
+`src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj`を参照するか、後述の手順でローカルのNuGetパッケージを作成します。Timeline層はコアの`LiteClockSyncHost`・`LiteClockSyncClient`と組み合わせて使います。
 
 ```csharp
 using System.Net;
 using LiteClockSync;
 using LiteClockSync.Timeline;
 
-// ホスト側。時計のホストとタイムラインのホストを起動する。停止中・01:00:00:00から始める。
+// ホスト側。ClockのホストとTimelineのホストを起動する。停止中・01:00:00:00から始める。
 using var clock = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Any, 45880));
 using var timeline = TimelineHost.Start(
     clock, new IPEndPoint(IPAddress.Any, 45881), FrameRate.Fps30, startFrame: 108000);
@@ -175,13 +184,13 @@ if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
 
 `TimelinePosition.ExactFrame`はフレームの中の端数を含む位置で（小数点以下を切り捨てると`Frame`）、ホスト側でも`TimelineHost.Position`で同じ形の位置を読めます。
 
-終了時はタイムライン、時計の順に`Dispose`し、必要なら`Completion`を待ちます。タイムラインのホスト・クライアントは時計のホスト・クライアントを破棄しません。
+終了時はTimeline、Clockの順に`Dispose`し、必要なら`Completion`を待ちます。Timelineのホスト・クライアントはClockのホスト・クライアントを破棄しません。
 
 `Report(playing, frame, hostSecondsAtFrameStart)`は、LTC／MTCなど外部の再生系から位置を受け取る変換アプリ向けのメソッドです。「共通時刻`hostSecondsAtFrameStart`に`frame`が始まった」という意味で、毎フレーム呼んでかまいません。再生中かどうかが同じで、ずれが許容幅（`ReportToleranceFrames`、既定0.5フレーム）以内なら何もせず、クライアントへも知らせません。再生・停止が変わったときと、許容幅を超えたときだけ新しい状態として配ります。`hostSecondsAtFrameStart`が負、NaN、無限大のときは`ArgumentOutOfRangeException`を投げます。変換アプリ自体はこのリポジトリには含みません。
 
 `TimelineChanged`は新しい状態を採用したとき、`StateChanged`は下の状態が変わったときに発生します。どちらも通信スレッドから呼ばれます。Unityなどで画面を更新する場合は、メインスレッドへ渡してください。ハンドラーの例外は無視され、通信は続きます。`TimelineChanged`の`FrameDelta`は同じ時刻で比べた新旧の位置の差（フレーム数）です。小さな補正か大きな移動かは利用側で判断します。
 
-### タイムラインの状態
+### Timelineの状態
 
 - `Acquiring`: まだ位置を出せません。共通時計が同期していない、ホスト再起動後の再取得中、またはいまの時計セッションのタイムライン状態をまだ受け取っていない状態です。
 - `Locked`: 状態を受け取っていて、最後に受けてから既定で3秒以内です。位置を出します。
@@ -198,7 +207,117 @@ using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881)
 
 ホストが再起動すると時計のセッションが変わり、クライアントは`Acquiring`に戻って、新しい状態が届くまで位置を出しません。
 
-タイムライン層は位置を配る仕組みで、別PC間で同じフレームを表示する精度は測定していません。ループバックのテストは同一PCでの結果です。
+Timeline層は位置を配る仕組みで、別PC間で同じフレームを表示する精度は測定していません。ループバックのテストは同一PCでの結果です。
+
+## Heartbeat: 機器の停止を検知する
+
+`LiteClockSync.Heartbeat` は、機器が動いているかをLAN内で知らせ合う層です。主と予備の再生機を用意したときに、どちらかが止まったことを数フレーム以内に検知するために使います。ClockにもTimelineにも依存しないので、単独でも使えます。
+
+- 送り手（`HeartbeatSender`）は、専用のスレッドから一定間隔（既定8ms）で40バイトのUDPパケットを宛先へ送ります。宛先は複数指定できます。既定ポートはUDP `45882`です。
+- アプリは描画などの1周ごとに`Tick()`を呼び、パケットに載るカウンタ（counter）を進めます。`Tick()`は値を増やすだけで、送信も待ちもしません。`SetStatus(uint)`でアプリが自由に使う値を載せられます。
+- 受け手（`HeartbeatMonitor`）は、送信元のIPアドレスとchannelの組ごとに状態を判定し、変わると`PeerChanged`イベントを出します。
+
+| 状態 | 意味 |
+|---|---|
+| `Alive` | パケットが届き、counterも進んでいる |
+| `Stalled` | パケットは届いているが、counterが`StallAfter`を超えて進んでいない（描画ループだけが止まった場合など） |
+| `Lost` | 最後のパケットから`LostAfter`を超えた。前もって登録しただけで、まだ1つも受けていない相手も含む |
+
+既定のしきい値は`LostAfter`・`StallAfter`とも100ms（30fpsの3フレーム分）です。実際に使うしきい値は、設定した値と、相手がパケットで知らせてきた送信間隔の3倍の、長いほうです。送り手が起動し直すと、`Restarted`を付けた`PeerChanged`が出ます。
+
+LCSは検知して知らせるだけで、切り替えはしません。切り替えるかどうかは、イベントを受けたアプリが決めます。スイッチャー（ATEM、vMix、OSCで操作する機器など）への送信は、このリポジトリには含まず、別のリポジトリのアダプタで行います。切り替えたあとは、相手が`Alive`に戻っても自動で戻さない運用を勧めます。本番中に2回目の切り替えが起きるのを避けるためです。
+
+### デモ
+
+監視する側（全IPv4インターフェースのUDP `45882`で待ち受けます）:
+
+```powershell
+dotnet run --project samples/LiteClockSync.Heartbeat -c Release --no-build -- watch
+```
+
+送る側（IPを監視する側のLAN内IPに変更）:
+
+```powershell
+dotnet run --project samples/LiteClockSync.Heartbeat -c Release --no-build -- send 192.0.2.20
+```
+
+同一PCなら`send 127.0.0.1`で試せます。
+
+- `send <宛先[,宛先...]> [間隔ms=8] [fps=60] [channel=0]`: 送り手を起動し、指定したfpsで`Tick()`を呼びます。1秒に1行、送ったパケット数とcounterを表示します。`S`で`Tick()`の一時停止と再開を切り替え（監視する側は`Stalled`を表示します）、`Q`または`Ctrl+C`で終了します。
+- `watch [待ち受けるIP=0.0.0.0] [lostMs=100] [stallMs=100] [登録するIP,...]`: 受け手を起動し、状態が変わるとすぐに1行、さらに1秒ごとに相手ごとの状態を表示します。`stallMs`に`0`を指定すると`Stalled`の判定を無効にします。起動から5秒たっても何も受けていないときは、宛先とファイアウォールを確かめるよう標準エラー出力に1回だけ表示します。`Ctrl+C`で終了します。
+- `measure <宛先> [間隔ms=8] [秒=10]`: 送信の間隔とCPU使用率を測ります。宛先がループバックなら、自分で受けた間隔を表示します。
+- 宛先と待ち受けるアドレスは`IP`または`IP:ポート`で指定します。監視する側のファイアウォールでは、UDP `45882`の受信を許可してください。
+- デモは状態を表示するだけで、何も切り替えません。
+
+### C#から使う
+
+`src/LiteClockSync.Heartbeat/LiteClockSync.Heartbeat.csproj`を参照するか、後述の手順でローカルのNuGetパッケージを作成します。
+
+送り手（再生機）:
+
+```csharp
+using System.Net;
+using LiteClockSync.Heartbeat;
+
+// 監視する相手と監視役の2か所へ、既定の8ms間隔で送る。
+using var sender = HeartbeatSender.Start(new[]
+{
+    new IPEndPoint(IPAddress.Parse("192.0.2.20"), HeartbeatSender.DefaultPort),
+    new IPEndPoint(IPAddress.Parse("192.0.2.30"), HeartbeatSender.DefaultPort),
+});
+
+// 描画ループの1周ごとに呼ぶ。
+sender.Tick();
+sender.SetStatus(1);   // 任意の値。受け手は PeerStatus.Status で読める
+```
+
+受け手（監視役）:
+
+```csharp
+using System;
+using System.Net;
+using LiteClockSync.Heartbeat;
+
+using var monitor = HeartbeatMonitor.Start(new IPEndPoint(IPAddress.Any, HeartbeatSender.DefaultPort));
+
+// 判定スレッドから呼ばれる。ハンドラーは短く済ませる。
+monitor.PeerChanged += (_, e) =>
+    Console.WriteLine($"{e.Peer.Address} ch{e.Peer.Channel}: {e.Previous} -> {e.Current}{(e.Restarted ? " (restarted)" : "")}");
+
+// 監視したい相手を登録しておくと、最初のパケットが届くまで Lost として一覧に載る。
+monitor.Expect(IPAddress.Parse("192.0.2.10"));
+monitor.Expect(IPAddress.Parse("192.0.2.11"));
+
+foreach (PeerStatus peer in monitor.Peers)
+{
+    Console.WriteLine($"{peer.Address} {peer.State} counter {peer.Counter} lost {peer.LostPackets}");
+}
+```
+
+60fpsの現場では、しきい値を3フレーム分（50ms）にします。フレーム数は`frames`で変えられます。
+
+```csharp
+using var monitor = HeartbeatMonitor.Start(
+    new IPEndPoint(IPAddress.Any, HeartbeatSender.DefaultPort),
+    HeartbeatMonitorOptions.ForFrameRate(60));   // LostAfter・StallAfterとも50ms
+```
+
+`Tick()`を呼ばないアプリでは、`StallAfter`を`null`にして`Stalled`の判定を無効にします。送信間隔は`HeartbeatSenderOptions.Interval`（1ms〜1秒）、1台のPCで複数の送り手を動かすときは`HeartbeatSenderOptions.Channel`で区別します。
+
+```csharp
+var options = new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(100), StallAfter = null };
+```
+
+`PeerChanged`は判定スレッドから呼ばれます。Unityなどで画面を更新する場合は、メインスレッドへ渡してください。ハンドラーの例外は無視され、判定は続きます。終了時は`Dispose`し、必要なら`Completion`を待ちます。推奨値の表、負荷の見積もり、この開発PCでの実測は[Heartbeat通信仕様](docs/heartbeat-protocol.md)を参照してください。
+
+### Heartbeatの限界
+
+- 2台だけで互いを監視すると、「相手が止まった」と「自分の回線が切れた」を区別できません。スイッチャーを操作する第3のマシンでも受け手を動かし、主と予備の両方を見る構成を勧めます。
+- 分かるのは、パケットが届いているかと、counterが進んでいるかだけです。正しい映像が出ているかは分かりません。
+- しきい値を短くすると、OSの一時的な停止やガベージコレクションで誤検知しやすくなります。
+- Wi-Fiでは誤検知が増えます。監視する機器は有線でつなぐことを勧めます。
+- 認証はありません。信頼できるLANを対象とします。
+- ループバックのテストは同一PCでの結果です。別PC間・実機での検知時間は測っていません。
 
 <a id="unity"></a>
 
@@ -212,10 +331,16 @@ Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1に�
 https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.core
 ```
 
-タイムライン層を使う場合は、コアのパッケージを先に入れてから、タイムラインのパッケージを追加します。ディスクからは`packages/com.liteclocksync.timeline/package.json`を選択し、git URLでは次のURLを使います。タイムライン層のUnity向けサンプルはまだありません。
+Timeline層を使う場合は、コアのパッケージを先に入れてから、Timelineのパッケージを追加します。ディスクからは`packages/com.liteclocksync.timeline/package.json`を選択し、git URLでは次のURLを使います。Timeline層のUnity向けサンプルはまだありません。
 
 ```text
 https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.timeline
+```
+
+Heartbeat層のパッケージはコアに依存しないので、単独で追加できます。ディスクからは`packages/com.liteclocksync.heartbeat/package.json`を選択し、git URLでは次のURLを使います。Heartbeat層のUnity向けサンプルはまだなく、Unityへの導入も確かめていません。
+
+```text
+https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.heartbeat
 ```
 
 Package Managerから「共通時計」サンプルをインポートし、`SharedClockExample`をGameObjectに追加します。
@@ -254,26 +379,30 @@ dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.16
 
 ## 対象範囲
 
-初版は信頼できるLAN向けです。タイムライン層を含め、認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
+初版は信頼できるLAN向けです。Timeline層とHeartbeat層を含め、認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。Heartbeat層は機器の停止を検知して知らせるだけで、ClockとTimelineのホストの冗長化（ホストが止まったときに予備のホストへ移る仕組み）は含みません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
 
 ## 構成
 
 - `packages/com.liteclocksync.core`: Unity UPMパッケージと共有C#ソース
 - `src/LiteClockSync`: 同じソースを.NET Standard 2.1 DLLとしてビルド
-- `packages/com.liteclocksync.timeline`: タイムライン層のUnity UPMパッケージと共有C#ソース
-- `src/LiteClockSync.Timeline`: タイムライン層のソースを.NET Standard 2.1 DLLとしてビルド
+- `packages/com.liteclocksync.timeline`: Timeline層のUnity UPMパッケージと共有C#ソース
+- `src/LiteClockSync.Timeline`: Timeline層のソースを.NET Standard 2.1 DLLとしてビルド
+- `packages/com.liteclocksync.heartbeat`: Heartbeat層のUnity UPMパッケージと共有C#ソース
+- `src/LiteClockSync.Heartbeat`: Heartbeat層のソースを.NET Standard 2.1 DLLとしてビルド
 - `samples/LiteClockSync.Console`: ホスト・クライアントのコンソールサンプル
-- `samples/LiteClockSync.Timecode`: タイムコードを再生・表示するタイムライン層のデモ
+- `samples/LiteClockSync.Timecode`: タイムコードを再生・表示するTimeline層のデモ
+- `samples/LiteClockSync.Heartbeat`: Heartbeat層の送り手・受け手・測定のデモ
 - `samples/LiteClockSync.Probe`: 実機用のJSONL測定コマンド
 - `tests/LiteClockSync.Tests`: 外部テストパッケージ不要の検証プログラム
 - [通信仕様](docs/protocol.md)
 - [タイムライン通信仕様](docs/timeline-protocol.md)
+- [Heartbeat通信仕様](docs/heartbeat-protocol.md)
 - [検証記録](docs/validation.md)
 - [Wi-Fi実機試験](docs/wifi-30min-results.md)
 - [開発への参加](CONTRIBUTING.md)
 - [変更履歴](CHANGELOG.md)
 
-テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LiteClockSync.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LiteClockSync -c Release -o artifacts/packages`と`dotnet pack src/LiteClockSync.Timeline -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
+テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LiteClockSync.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LiteClockSync -c Release -o artifacts/packages`、`dotnet pack src/LiteClockSync.Timeline -c Release -o artifacts/packages`、`dotnet pack src/LiteClockSync.Heartbeat -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
 
 CIではWindows・macOS・Linuxでビルド、テスト、パッケージ作成を行います。ループバックでのCI実行は、実ネットワークやUnity実機の検証を代替するものではありません。
 

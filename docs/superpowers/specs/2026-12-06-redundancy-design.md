@@ -143,7 +143,7 @@ Lite Clock Sync（LCS）を本番の同期再生で使うと、機器が1台止�
 | `Stalled` | パケットは届いているが、counterが `StallAfter` を超えて進んでいない |
 | `Lost` | 最後のパケットから `LostAfter` を超えた |
 
-- 既定値は `LostAfter` 100ms、`StallAfter` 100ms（30fpsの3フレーム分）。どちらも設定で変えられる。`LostAfter` は相手の送信間隔の3倍以上でなければならず、足りないときは相手が知らせてきたintervalの3倍まで自動で延ばす。`StallAfter` は無効にできる（counterを使わないアプリ用）。
+- 既定値は `LostAfter` 100ms、`StallAfter` 100ms（30fpsの3フレーム分）。どちらも設定で変えられる。`LostAfter` と `StallAfter` は相手の送信間隔の3倍以上でなければならず、足りないときは相手が知らせてきたintervalの3倍まで自動で延ばす。`StallAfter` は無効にできる（counterを使わないアプリ用）。
 - フレームレートと許すフレーム数からしきい値を作る補助を用意する（例: `HeartbeatMonitorOptions.ForFrameRate(60, frames: 3)` で両方とも50ms）。
 - 状態が変わるとイベント `PeerChanged`（相手、前の状態、新しい状態）を出す。しきい値を超えてから5ms以内に出すことを目標とする。受け手の待ち方も、OSの標準のタイマー刻みに頼らない。
 

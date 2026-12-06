@@ -9,7 +9,17 @@
 
 Lite Clock Sync gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
 
-This is an **experimental 0.2.0 implementation**. It measures round trips with the four-timestamp exchange also used by NTP and PTP. No GPS, internet connection, or dedicated timing hardware is required.
+This is an **experimental 0.2.0 implementation** (the Heartbeat layer is added in the unreleased 0.3.0). It measures round trips with the four-timestamp exchange also used by NTP and PTP. No GPS, internet connection, or dedicated timing hardware is required.
+
+Lite Clock Sync (LCS) consists of three layers:
+
+| Layer | Role | Namespace / UPM package | Default UDP port |
+|---|---|---|---|
+| Clock | Distributes a shared clock based on one host (the core) | `LiteClockSync` / `com.liteclocksync.core` | 45880 |
+| Timeline | On top of Clock, distributes the play/stop state, the playback position, and the frame rate | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
+| Heartbeat | Lets devices tell each other they are running and detects when one stops. Depends on neither Clock nor Timeline | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
+
+Timecode (hours:minutes:seconds:frames) is one display format of a Timeline position. Example uses are synchronized playback in Unity, C# applications, Unreal Engine, and similar.
 
 ## Features and scope
 
@@ -19,12 +29,13 @@ This is an **experimental 0.2.0 implementation**. It measures round trips with t
 - Offset estimation, high-delay sample rejection, frequency estimation, and gradual phase correction.
 - Acquisition, synchronized, holdover, and stopped states.
 - Host session IDs to detect restarts and timeline resets.
-- A timeline layer (`LiteClockSync.Timeline`) that distributes play/stop state, position, and frame rate on top of the shared clock so each client can compute the same timecode. The host notifies clients as soon as the state changes.
-- Console examples, a timecode demo, a JSONL measurement tool, and Unity UPM packages.
+- A Timeline layer (`LiteClockSync.Timeline`) that distributes play/stop state, position, and frame rate on top of the shared clock so each client can compute the same timecode. The host notifies clients as soon as the state changes.
+- A Heartbeat layer (`LiteClockSync.Heartbeat`): playback machines and other devices send a small packet at a fixed interval, and a receiver decides `Alive`, `Stalled`, or `Lost` for each peer and raises an event. It only detects and reports; switching is the application's decision.
+- Console examples, a timecode demo, a heartbeat demo, a JSONL measurement tool, and Unity UPM packages.
 
 Playback timeline distribution is provided by `LiteClockSync.Timeline`. Combined with an application that reads LTC/MTC and converts it, it can also be used to distribute an LTC/MTC playback position to devices on the LAN for synchronized playback.
 
-**Not implemented:** authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization.
+**Not implemented:** authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization. The Heartbeat layer detects and reports a stopped device; it does not provide redundancy for the Clock or Timeline host.
 
 This prototype is for trusted, small LANs. It has no internet-facing deployment model.
 
@@ -114,7 +125,7 @@ await client.Completion;
 
 Time is **host-relative elapsed seconds**, not UTC. Neither `DateTime.Now` nor Unity's `Time.time` changes. Readings do not move backward within a host session. A new host instance has a new `SessionId` and a new time origin; applications must handle scheduled work from the previous session accordingly. Sleep/resume requires application-level recovery and testing.
 
-## Distribute a timeline
+## Timeline: distribute the playback position
 
 `LiteClockSync.Timeline` distributes "which timecode is playing now" over the LAN on top of the shared clock. It is meant as the base for synchronized playback on a LAN where LTC/MTC would otherwise be used. The host distributes the mapping "this frame starts at this shared-clock time", together with the play/stop state and the frame rate. Each client computes the current frame from its own shared-clock reading.
 
@@ -136,7 +147,7 @@ Client (replace the example address with the host's LAN IP):
 dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.168.1.10
 ```
 
-The host starts both the clock (UDP `45880`) and the timeline (UDP `45881`) and shows the timecode, initially stopped, followed by the number of clients that queried within the last three seconds (for example `clients 2`). `Space` toggles play/stop, `R` returns to the start position, and `Q` or `Ctrl+C` quits. The client shows the timecode and its state; `Ctrl+C` quits. If the client has not synchronized 5 seconds after starting, it prints a one-time hint to stderr to check the host IP and firewall. Allow inbound traffic on both ports in the host's firewall.
+The host starts both Clock (UDP `45880`) and Timeline (UDP `45881`) and shows the timecode, initially stopped, followed by the number of clients that queried within the last three seconds (for example `clients 2`). `Space` toggles play/stop, `R` returns to the start position, and `Q` or `Ctrl+C` quits. The client shows the timecode and its state; `Ctrl+C` quits. If the client has not synchronized 5 seconds after starting, it prints a one-time hint to stderr to check the host IP and firewall. Allow inbound traffic on both ports in the host's firewall.
 
 - Frame rates: `24`, `25`, `30`, `60`, `29.97df` (29.97 fps drop frame). The default is `30`, and the default start is `01:00:00:00`. At `29.97df`, the start timecode accepts either `:` or `;` before the frames.
 - Keys need a native console. With redirected input, the host starts playing at once and keys are not read.
@@ -145,14 +156,14 @@ The host starts both the clock (UDP `45880`) and the timeline (UDP `45881`) and 
 
 ### Use from C#
 
-Reference `src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj`, or build a local package as described under Development. The timeline layer works together with the core `LiteClockSyncHost` and `LiteClockSyncClient`.
+Reference `src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj`, or build a local package as described under Development. The Timeline layer works together with the core `LiteClockSyncHost` and `LiteClockSyncClient`.
 
 ```csharp
 using System.Net;
 using LiteClockSync;
 using LiteClockSync.Timeline;
 
-// Host: start the clock host and the timeline host, stopped at 01:00:00:00.
+// Host: start the Clock host and the Timeline host, stopped at 01:00:00:00.
 using var clock = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Any, 45880));
 using var timeline = TimelineHost.Start(
     clock, new IPEndPoint(IPAddress.Any, 45881), FrameRate.Fps30, startFrame: 108000);
@@ -184,7 +195,7 @@ if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
 
 `TimelinePosition.ExactFrame` is the position including the fraction inside the current frame (rounding it down gives `Frame`), and the host gives the same kind of position through `TimelineHost.Position`.
 
-When stopping, dispose the timeline first and then the clock, and await `Completion` if needed. Timeline hosts and clients do not dispose the clock host or client.
+When stopping, dispose Timeline first and then Clock, and await `Completion` if needed. Timeline hosts and clients do not dispose the Clock host or client.
 
 `Report(playing, frame, hostSecondsAtFrameStart)` is the entry point for converter applications that take the position from an external playback system such as LTC/MTC. It means "`frame` started at shared-clock time `hostSecondsAtFrameStart`" and may be called every frame. If the play/stop state is unchanged and the difference is within the tolerance (`ReportToleranceFrames`, 0.5 frames by default), nothing happens and clients are not notified. A change of play/stop state or a larger difference becomes a new state. A negative, NaN or infinite `hostSecondsAtFrameStart` throws `ArgumentOutOfRangeException`. Converter applications themselves are not part of this repository.
 
@@ -209,7 +220,117 @@ using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881)
 
 When the host restarts, the clock session changes; the client returns to `Acquiring` and gives no position until a new state arrives.
 
-The timeline layer distributes positions; the accuracy with which separate computers show the same frame has not been measured. The loopback tests run on a single computer.
+The Timeline layer distributes positions; the accuracy with which separate computers show the same frame has not been measured. The loopback tests run on a single computer.
+
+## Heartbeat: detect a stopped device
+
+`LiteClockSync.Heartbeat` lets devices on the LAN tell each other that they are running. With a main and a backup playback machine, it is used to detect within a few frames that one of them has stopped. It depends on neither Clock nor Timeline and can be used on its own.
+
+- The sender (`HeartbeatSender`) sends a 40-byte UDP packet from its own thread to its targets at a fixed interval (8 ms by default). Several targets can be given. The default port is UDP `45882`.
+- The application calls `Tick()` once per render loop (or similar), which advances a counter carried in the packet. `Tick()` only increments a value; it neither sends nor waits. `SetStatus(uint)` carries a value of the application's choosing.
+- The receiver (`HeartbeatMonitor`) decides a state for each pair of source IP address and channel and raises `PeerChanged` when it changes.
+
+| State | Meaning |
+|---|---|
+| `Alive` | Packets arrive and the counter advances. |
+| `Stalled` | Packets arrive, but the counter has not advanced for more than `StallAfter` (for example, only the render loop has stopped). |
+| `Lost` | More than `LostAfter` has passed since the last packet. Includes a peer registered in advance from which nothing has been received yet. |
+
+The default thresholds are 100 ms for both `LostAfter` and `StallAfter` (three frames at 30 fps). The threshold actually used is the longer of the configured value and three times the send interval the peer announces in its packets. When a sender restarts, `PeerChanged` is raised with `Restarted` set.
+
+LCS only detects and reports; it never switches anything. Whether to switch is decided by the application that receives the event. Sending to switchers (ATEM, vMix, devices controlled over OSC, and so on) is not part of this repository; it is done by separate adapters in other repositories. After switching, we recommend not switching back automatically when the peer returns to `Alive`, so that a second switch does not happen during a show.
+
+### Demo
+
+Watcher (listens on UDP `45882` on all IPv4 interfaces):
+
+```sh
+dotnet run --project samples/LiteClockSync.Heartbeat -c Release --no-build -- watch
+```
+
+Sender (replace the example address with the watcher's LAN IP):
+
+```sh
+dotnet run --project samples/LiteClockSync.Heartbeat -c Release --no-build -- send 192.0.2.20
+```
+
+Use `send 127.0.0.1` for a same-machine check.
+
+- `send <target[,target...]> [intervalMs=8] [fps=60] [channel=0]`: starts a sender and calls `Tick()` at the given fps. It prints the packets sent and the counter once per second. `S` pauses and resumes `Tick()` (the watcher then shows `Stalled`), and `Q` or `Ctrl+C` quits.
+- `watch [listen-ip=0.0.0.0] [lostMs=100] [stallMs=100] [expected-ip,...]`: starts a receiver. It prints a line as soon as a state changes, and the state of each peer once per second. `stallMs` `0` turns `Stalled` off. If nothing has been received 5 seconds after starting, it prints a one-time hint to stderr to check the target and the firewall. `Ctrl+C` quits.
+- `measure <target> [intervalMs=8] [seconds=10]`: measures the send interval and the CPU it costs. With a loopback target, it shows the intervals it receives itself.
+- Targets and the listen address are `IP` or `IP:port`. Allow inbound UDP `45882` in the watcher's firewall.
+- The demo only shows states; it does not switch anything.
+
+### Use from C#
+
+Reference `src/LiteClockSync.Heartbeat/LiteClockSync.Heartbeat.csproj`, or build a local package as described under Development.
+
+Sender (playback machine):
+
+```csharp
+using System.Net;
+using LiteClockSync.Heartbeat;
+
+// Send to the peer and to the watcher, every 8 ms (the default).
+using var sender = HeartbeatSender.Start(new[]
+{
+    new IPEndPoint(IPAddress.Parse("192.0.2.20"), HeartbeatSender.DefaultPort),
+    new IPEndPoint(IPAddress.Parse("192.0.2.30"), HeartbeatSender.DefaultPort),
+});
+
+// Call once per render loop.
+sender.Tick();
+sender.SetStatus(1);   // any value; receivers read it as PeerStatus.Status
+```
+
+Receiver (watcher):
+
+```csharp
+using System;
+using System.Net;
+using LiteClockSync.Heartbeat;
+
+using var monitor = HeartbeatMonitor.Start(new IPEndPoint(IPAddress.Any, HeartbeatSender.DefaultPort));
+
+// Raised on the evaluation thread. Keep handlers short.
+monitor.PeerChanged += (_, e) =>
+    Console.WriteLine($"{e.Peer.Address} ch{e.Peer.Channel}: {e.Previous} -> {e.Current}{(e.Restarted ? " (restarted)" : "")}");
+
+// A registered peer is listed as Lost until its first packet arrives.
+monitor.Expect(IPAddress.Parse("192.0.2.10"));
+monitor.Expect(IPAddress.Parse("192.0.2.11"));
+
+foreach (PeerStatus peer in monitor.Peers)
+{
+    Console.WriteLine($"{peer.Address} {peer.State} counter {peer.Counter} lost {peer.LostPackets}");
+}
+```
+
+At 60 fps, set the thresholds to three frames (50 ms). Use `frames` to change the number of frames.
+
+```csharp
+using var monitor = HeartbeatMonitor.Start(
+    new IPEndPoint(IPAddress.Any, HeartbeatSender.DefaultPort),
+    HeartbeatMonitorOptions.ForFrameRate(60));   // LostAfter and StallAfter both 50 ms
+```
+
+An application that does not call `Tick()` sets `StallAfter` to `null` to turn `Stalled` off. The send interval is `HeartbeatSenderOptions.Interval` (1 ms to 1 s); to run several senders on one computer, tell them apart with `HeartbeatSenderOptions.Channel`.
+
+```csharp
+var options = new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(100), StallAfter = null };
+```
+
+`PeerChanged` is raised on the evaluation thread; in Unity or other UI code, hand the work over to the main thread. Exceptions from handlers are ignored and evaluation continues. When stopping, call `Dispose` and await `Completion` if needed. See the [Heartbeat wire protocol](docs/heartbeat-protocol.md) (Japanese) for recommended values, the load estimate, and the values measured on the development computer.
+
+### Heartbeat limits
+
+- When only two machines watch each other, "the peer stopped" cannot be told apart from "my own link went down". We recommend also running a receiver on a third machine, the one that controls the switcher, and watching both the main and the backup from there.
+- Heartbeat only tells whether packets arrive and whether the counter advances. It cannot tell whether the correct picture is being output.
+- Shorter thresholds make false detections from short OS pauses or garbage collection more likely.
+- False detections increase on Wi-Fi. We recommend wired connections for watched devices.
+- There is no authentication. It is meant for trusted LANs.
+- The loopback tests run on a single computer. Detection time between separate computers and on real hardware has not been measured.
 
 ## Unity
 
@@ -221,10 +342,16 @@ https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.c
 
 Alternatively, choose **Add package from disk** and select `packages/com.liteclocksync.core/package.json` in a local checkout. Import the **共通時計** (Shared Clock) sample and attach `SharedClockExample` to a GameObject. Enable `Run As Host` on one instance and configure its IP on the others.
 
-To use the timeline layer, install the core package first and then add the timeline package, either from disk (`packages/com.liteclocksync.timeline/package.json`) or with this git URL. There is no Unity sample for the timeline layer yet.
+To use the Timeline layer, install the core package first and then add the Timeline package, either from disk (`packages/com.liteclocksync.timeline/package.json`) or with this git URL. There is no Unity sample for the Timeline layer yet.
 
 ```text
 https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.timeline
+```
+
+The Heartbeat package does not depend on the core and can be added on its own, either from disk (`packages/com.liteclocksync.heartbeat/package.json`) or with this git URL. There is no Unity sample for the Heartbeat layer yet, and importing it into Unity has not been checked.
+
+```text
+https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.heartbeat
 ```
 
 The core does not reference Unity APIs. Unity Editor/Mono/IL2CPP deployments have not yet been validated; WebGL is not supported. A shared application clock does not synchronize display refresh or audio hardware.
@@ -254,17 +381,20 @@ Two Wi-Fi clients maintained a synchronized state for approximately 27 minutes a
 | `packages/com.liteclocksync.core/Runtime` | Shared C# implementation and Unity assembly definition |
 | `src/LiteClockSync` | .NET Standard library project using the same sources |
 | `packages/com.liteclocksync.timeline/Runtime` | Timeline layer C# implementation and Unity assembly definition |
-| `src/LiteClockSync.Timeline` | .NET Standard library project for the timeline layer using the same sources |
+| `src/LiteClockSync.Timeline` | .NET Standard library project for the Timeline layer using the same sources |
+| `packages/com.liteclocksync.heartbeat/Runtime` | Heartbeat layer C# implementation and Unity assembly definition |
+| `src/LiteClockSync.Heartbeat` | .NET Standard library project for the Heartbeat layer using the same sources |
 | `samples/LiteClockSync.Console` | Host/client command-line examples |
 | `samples/LiteClockSync.Timecode` | Timeline demo that plays and shows a timecode |
+| `samples/LiteClockSync.Heartbeat` | Heartbeat demo: sender, watcher, and interval measurement |
 | `samples/LiteClockSync.Probe` | Measurement utility |
 | `tests/LiteClockSync.Tests` | Executable test suite without an external test framework |
 
-Run tests with **`dotnet run --project tests/LiteClockSync.Tests`**, not `dotnet test`. Build local packages with `dotnet pack src/LiteClockSync -c Release -o artifacts/packages` and `dotnet pack src/LiteClockSync.Timeline -c Release -o artifacts/packages`. CI builds, tests, and packs on Windows, macOS, and Linux. Loopback CI does not substitute for physical-network or Unity testing.
+Run tests with **`dotnet run --project tests/LiteClockSync.Tests`**, not `dotnet test`. Build local packages with `dotnet pack src/LiteClockSync -c Release -o artifacts/packages`, `dotnet pack src/LiteClockSync.Timeline -c Release -o artifacts/packages`, and `dotnet pack src/LiteClockSync.Heartbeat -c Release -o artifacts/packages`. CI builds, tests, and packs on Windows, macOS, and Linux. Loopback CI does not substitute for physical-network or Unity testing.
 
 - [Wire protocol v1 — 日本語](docs/protocol.md)
 - [Timeline wire protocol v1 — 日本語](docs/timeline-protocol.md)
-- [Contributing](CONTRIBUTING.md)
+- [Heartbeat wire protocol v1 — 日本語](docs/heartbeat-protocol.md)- [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 - [MIT license](LICENSE)
 

@@ -21,3 +21,4 @@ jobs:
       - run: dotnet run --project tests/LiteClockSync.Tests -c Release --no-build
       - run: dotnet pack src/LiteClockSync -c Release --no-build -o artifacts/packages
       - run: dotnet pack src/LiteClockSync.Timeline -c Release --no-build -o artifacts/packages
+      - run: dotnet pack src/LiteClockSync.Heartbeat -c Release --no-build -o artifacts/packages

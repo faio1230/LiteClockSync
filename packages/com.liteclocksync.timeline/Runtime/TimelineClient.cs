@@ -84,6 +84,8 @@ namespace LiteClockSync.Timeline
 
         private readonly LiteClockSyncClient clock;
         private readonly UdpClient socket;
+        // UdpClient.Dispose は Client を null にするので、通信スレッドはこちらを使う。破棄後は ObjectDisposedException になる。
+        private readonly Socket raw;
         private readonly double pollInterval, freewheelAfter, freewheelLimit;
         private readonly ManualResetEventSlim stop = new ManualResetEventSlim();
         private readonly object lifecycle = new object();
@@ -109,6 +111,7 @@ namespace LiteClockSync.Timeline
             freewheelAfter = options.FreewheelAfter.TotalSeconds;
             freewheelLimit = options.FreewheelLimit?.TotalSeconds ?? double.PositiveInfinity;
             socket = new UdpClient(host.AddressFamily);
+            raw = socket.Client;
             try { socket.Connect(host); }
             catch { socket.Dispose(); stop.Dispose(); throw; }
             Completion = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -166,6 +169,7 @@ namespace LiteClockSync.Timeline
         private void Run()
         {
             var reported = TimelineSyncState.Acquiring;
+            var buffer = new byte[TimelinePacket.Size + 1];
             try
             {
                 double nextPoll = 0;
@@ -178,13 +182,14 @@ namespace LiteClockSync.Timeline
                         {
                             byte[] query = TimelinePacket.NewQuery(unchecked(++sequence)).Encode();
                             nextPoll = now + pollInterval;
-                            socket.Send(query, query.Length);
+                            raw.Send(query);
                         }
                         int waitMicroseconds = (int)Math.Ceiling(Math.Min(TickMilliseconds / 1000.0, Math.Max(0, nextPoll - LocalSeconds())) * 1e6);
-                        if (socket.Client.Poll(waitMicroseconds, SelectMode.SelectRead))
+                        if (raw.Poll(waitMicroseconds, SelectMode.SelectRead))
                         {
-                            var remote = new IPEndPoint(socket.Client.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0);
-                            Receive(socket.Receive(ref remote));
+                            // 64バイトより長いデータグラムは MessageSize（一時的なエラー）か長さ違いで捨てる。
+                            int length = raw.Receive(buffer);
+                            if (length == TimelinePacket.Size) Receive(buffer.AsSpan(0, length).ToArray());
                         }
                     }
                     catch (SocketException ex) when (TimelineHost.Transient(ex) || ex.SocketErrorCode == SocketError.NetworkUnreachable ||

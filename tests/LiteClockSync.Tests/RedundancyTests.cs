@@ -119,6 +119,21 @@ internal static class RedundancyTests
 
     static Task WaitReady(LiteClockSyncHost host, int milliseconds = 3000) => Within(host.WaitForReadyAsync(), milliseconds, "WaitForReadyAsync timed out");
 
+    // 候補を切り替えるクライアントのループバック用の短い設定。
+    static ClientOptions FastFailover() => new ClientOptions
+    {
+        PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), MinimumSamples = 2,
+        FailoverAfter = TimeSpan.FromMilliseconds(300), StandbyPollInterval = TimeSpan.FromMilliseconds(100),
+    };
+
+    static Task WaitSync(LiteClockSyncClient client, int milliseconds = 3000) => Within(client.WaitForSyncAsync(), milliseconds, "WaitForSyncAsync timed out");
+
+    static async Task Close(LiteClockSyncClient client)
+    {
+        client.Dispose();
+        await Within(client.Completion, 2000, "client Completion after Dispose");
+    }
+
     public static async Task<int> RunAsync()
     {
         passed = 0;
@@ -481,6 +496,226 @@ internal static class RedundancyTests
             using var alone = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), FastHost(FreeEndpoints(1)[0], false));
             alone.RoleChanged += (sender, _) => ((LiteClockSyncHost)sender!).Dispose();
             await Within(alone.Completion, 2000, "Completion after Dispose in a handler");
+        });
+
+        Test("host selector: fails over to a responding candidate and never returns on its own", () =>
+        {
+            var ep0 = new IPEndPoint(IPAddress.Loopback, 1); var ep1 = new IPEndPoint(IPAddress.Loopback, 2);
+            var s = new HostSelector(2, 1, 1);
+            s.Start(0);
+            var before = s.Status(1, ep1, 0);
+            Check(before.EndPoint == ep1 && !before.IsCurrent && !before.Responding && before.SessionId == 0 &&
+                double.IsPositiveInfinity(before.SecondsSinceReply), "status before any reply");
+            int previous;
+            for (int i = 1; i <= 8; i++)
+            {
+                double t = i * 0.25;
+                s.OnReply(0, t, 7, 0); s.OnReply(1, t, 7, Packet.FlagFollowing | Packet.FlagSecondary);
+                Check(!s.Tick(t, 7, out _) && s.Current == 0, $"stays on 0 while it answers ({t})");
+            }
+            var st0 = s.Status(0, ep0, 2.0); var st1 = s.Status(1, ep1, 2.1);
+            Check(st0.IsCurrent && st0.Responding && st0.Role == HostRole.Reference && !st0.Secondary && st0.SessionId == 7, "status of 0");
+            Check(!st1.IsCurrent && st1.Responding && st1.Role == HostRole.Following && st1.Secondary && st1.SessionId == 7, "status of 1");
+            Near(st1.SecondsSinceReply, 0.1, 1e-9, "seconds since reply");
+            // 0番の最後の応答は2.0秒。1番は応答を続ける。
+            s.OnReply(1, 2.5, 7, Packet.FlagFollowing);
+            Check(!s.Tick(2.9, 7, out _) && s.Current == 0, "0.9 s after the last reply");
+            Check(s.Tick(3.01, 7, out previous) && s.Current == 1 && previous == 0, "moves after 1.0 s");
+            Check(s.Status(1, ep1, 3.01).IsCurrent && !s.Status(0, ep0, 3.01).IsCurrent, "IsCurrent moved");
+            for (int i = 1; i <= 20; i++)
+            {
+                double t = 3 + i * 0.25;
+                s.OnReply(0, t, 7, 0); s.OnReply(1, t, 7, 0);
+                Check(!s.Tick(t, 7, out _) && s.Current == 1, $"does not return to 0 ({t})");
+            }
+
+            // 1番が一度も応答しなければ、何秒たっても動かない。
+            var n = new HostSelector(2, 1, 1);
+            n.Start(0); n.OnReply(0, 0.5, 7, 0);
+            Check(!n.Tick(100, 7, out _) && n.Current == 0, "no responding candidate");
+            // 1番の応答が古すぎても動かない。
+            var o = new HostSelector(2, 1, 1);
+            o.Start(0); o.OnReply(0, 0.5, 7, 0); o.OnReply(1, 0.5, 7, 0);
+            Check(!o.Tick(3.6, 7, out _) && o.Current == 0, "stale candidate");
+            Check(!o.Tick(1000, 7, out _) && o.Current == 0, "still no responding candidate");
+        });
+
+        Test("host selector: prefers a candidate on the same session", () =>
+        {
+            var s = new HostSelector(3, 1, 1);
+            s.Start(0);
+            s.OnReply(0, 0.5, 7, 0);
+            s.OnReply(1, 1.4, 8, 0); s.OnReply(2, 1.4, 7, Packet.FlagFollowing);
+            Check(s.Tick(1.6, 7, out var previous) && s.Current == 2 && previous == 0, "moves to 2, the same session");
+
+            var t = new HostSelector(3, 1, 1);
+            t.Start(0);
+            t.OnReply(0, 0.5, 7, 0);
+            t.OnReply(1, 1.4, 8, 0);
+            Check(t.Tick(1.6, 7, out previous) && t.Current == 1 && previous == 0, "moves to 1 when 2 is silent");
+        });
+
+        Test("host selector: starts at the first candidate and moves on if it never answers", () =>
+        {
+            var s = new HostSelector(2, 1, 1);
+            s.Start(0);
+            Check(s.Current == 0, "starts at 0");
+            s.OnReply(1, 0.5, 7, 0); s.OnReply(1, 0.9, 7, 0);
+            Check(!s.Tick(0.9, 0, out _) && s.Current == 0, "waits FailoverAfter from Start");
+            Check(s.Tick(1.01, 0, out var previous) && s.Current == 1 && previous == 0, "moves to 1");
+        });
+
+        await AsyncTest("client moves to the standby with the same session and no step in time", async () =>
+        {
+            var pair = FreeEndpoints(2);
+            LiteClockSyncHost? p = LiteClockSyncHost.Start(pair[0], FastHost(pair[1], false));
+            LiteClockSyncHost? s = null;
+            LiteClockSyncClient? client = null;
+            try
+            {
+                await WaitReady(p);
+                s = LiteClockSyncHost.Start(pair[1], FastHost(pair[0], true));
+                await WaitReady(s);
+                client = LiteClockSyncClient.Connect(new[] { pair[0], pair[1] }, FastFailover());
+                await WaitSync(client);
+                await Until(() => client.Hosts[1].Responding && client.Hosts[1].Role == HostRole.Following, 2000);
+                Check(client.Hosts[0].IsCurrent && client.CurrentHostIndex == 0 && client.CurrentHost.Equals(pair[0]), "current is the primary");
+                ulong session = client.Clock.Status.SessionId;
+                Check(session == p.SessionId && session == s.SessionId, "session");
+
+                var changes = new ConcurrentQueue<CurrentHostChangedEventArgs>();
+                client.CurrentHostChanged += (_, e) => changes.Enqueue(e);
+                var c = client;
+                int reading = 1;
+                var points = new List<(double clock, double watch)>();
+                string? notSynchronized = null;
+                var reader = Task.Run(() =>
+                {
+                    var watch = Stopwatch.StartNew();
+                    while (Volatile.Read(ref reading) == 1)
+                    {
+                        // 読みの前後の Stopwatch が1ms以上離れたら（スレッドが止められたら）その点は捨てる。
+                        double a = watch.Elapsed.TotalSeconds;
+                        double now = c.Clock.Now;
+                        double b = watch.Elapsed.TotalSeconds;
+                        if (b - a < 0.001) points.Add((now, (a + b) / 2));
+                        var state = c.Clock.Status.State;
+                        if (state != SyncState.Synchronized) notSynchronized ??= $"{state} at {b}";
+                        Thread.Sleep(5);
+                    }
+                });
+                await Task.Delay(100);
+                p.Dispose();
+                await Until(() => c.CurrentHostIndex == 1, 3000);
+                await Task.Delay(1000);
+                Volatile.Write(ref reading, 0);
+                await reader;
+
+                Check(notSynchronized == null, notSynchronized ?? "");
+                var list = changes.ToArray();
+                Check(list.Length == 1 && list[0].SameSession && list[0].Previous.Equals(pair[0]) && list[0].Current.Equals(pair[1]),
+                    $"{list.Length} CurrentHostChanged events");
+                Check(client.CurrentHostIndex == 1 && client.CurrentHost.Equals(pair[1]) && client.Hosts[1].IsCurrent, "current is the standby");
+                Check(client.Clock.Status.SessionId == session, "session kept");
+                Check(points.Count > 50, $"{points.Count} points");
+                double worst = 0;
+                for (int i = 1; i < points.Count; i++)
+                {
+                    double dc = points[i].clock - points[i - 1].clock, dw = points[i].watch - points[i - 1].watch;
+                    Check(dc >= 0, $"went backward by {-dc} s");
+                    worst = Math.Max(worst, Math.Abs(dc - dw));
+                }
+                Check(worst < 0.005, $"step {worst} s");
+                Console.WriteLine($"  failover: largest difference from the Stopwatch between readings {worst * 1000:F3} ms");
+
+                p = LiteClockSyncHost.Start(pair[0], FastHost(pair[1], false));
+                await WaitReady(p);
+                await Task.Delay(1000);
+                Check(client.CurrentHostIndex == 1, "does not return to the primary");
+                await Until(() => client.Hosts[0].Responding, 2000);
+                Check(changes.Count == 1, "no more CurrentHostChanged");
+            }
+            finally
+            {
+                if (client != null) await Close(client);
+                p?.Dispose(); s?.Dispose();
+            }
+        });
+
+        await AsyncTest("client with one candidate behaves as before, and waits in Holdover when nothing answers", async () =>
+        {
+            using (var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                foreach (var connect in new Func<LiteClockSyncClient>[]
+                {
+                    () => LiteClockSyncClient.Connect(new[] { host.LocalEndpoint }, FastFailover()),
+                    () => LiteClockSyncClient.Connect(host.LocalEndpoint, FastFailover()),
+                })
+                {
+                    var client = connect();
+                    try
+                    {
+                        await WaitSync(client);
+                        Check(client.Hosts.Count == 1 && client.CurrentHostIndex == 0 && client.Hosts[0].IsCurrent && client.Hosts[0].Responding, "one candidate");
+                        Check(client.Clock.Status.SessionId == host.SessionId && client.Hosts[0].SessionId == host.SessionId, "session");
+                    }
+                    finally { await Close(client); }
+                }
+            }
+
+            var a = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0));
+            var b = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0));
+            var options = FastFailover();
+            options.StaleAfter = TimeSpan.FromMilliseconds(600);
+            var two = LiteClockSyncClient.Connect(new[] { a.LocalEndpoint, b.LocalEndpoint }, options);
+            try
+            {
+                int changes = 0;
+                two.CurrentHostChanged += (_, e) => Interlocked.Increment(ref changes);
+                await WaitSync(two);
+                await Until(() => two.Hosts[1].Responding, 2000);
+                // 予備が先に止まったと分かってから現在のホストを止め、どちらへも移れないようにする。
+                b.Dispose();
+                await Until(() => !two.Hosts[1].Responding, 2000);
+                a.Dispose();
+                await Until(() => two.Clock.Status.State == SyncState.Holdover, 3000);
+                Check(two.CurrentHostIndex == 0 && Volatile.Read(ref changes) == 0, "stays on the current host");
+                Check(!two.Hosts[0].Responding && !two.Hosts[1].Responding, "nothing responding");
+                double previous = two.Clock.Now;
+                await Task.Delay(50);
+                Check(two.Clock.Now > previous, "holdover keeps running");
+                Check(!two.Completion.IsCompleted, "still running");
+            }
+            finally { await Close(two); a.Dispose(); b.Dispose(); }
+
+            var slow = new ClientOptions { PollInterval = TimeSpan.FromSeconds(5), StaleAfter = TimeSpan.FromSeconds(30) };
+            var any = new IPEndPoint(IPAddress.Loopback, 9);
+            var other = new IPEndPoint(IPAddress.Loopback, 10);
+            var single = LiteClockSyncClient.Connect(any, slow);
+            await Close(single);
+            Throws<ArgumentOutOfRangeException>(() => LiteClockSyncClient.Connect(new[] { any, other }, slow).Dispose(), "FailoverAfter shorter than PollInterval x2");
+            Throws<ArgumentOutOfRangeException>(() => LiteClockSyncClient.Connect(new[] { any, other }, new ClientOptions { StandbyPollInterval = TimeSpan.FromMilliseconds(5) }).Dispose(), "StandbyPollInterval");
+            Throws<ArgumentException>(() => LiteClockSyncClient.Connect(Array.Empty<IPEndPoint>()).Dispose(), "empty");
+            Throws<ArgumentException>(() => LiteClockSyncClient.Connect(new IPEndPoint[] { any, null! }).Dispose(), "null element");
+            Throws<ArgumentException>(() => LiteClockSyncClient.Connect(new[] { any, new IPEndPoint(IPAddress.Loopback, 9) }).Dispose(), "duplicate");
+            Throws<ArgumentException>(() => LiteClockSyncClient.Connect(new[] { any, new IPEndPoint(IPAddress.IPv6Loopback, 10) }).Dispose(), "mixed families");
+            Throws<ArgumentNullException>(() => LiteClockSyncClient.Connect((IEnumerable<IPEndPoint>)null!).Dispose(), "null list");
+        });
+
+        await AsyncTest("a dead standby does not slow sampling of the current host", async () =>
+        {
+            using var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0));
+            var dead = FreeEndpoints(1)[0];
+            var client = LiteClockSyncClient.Connect(new[] { host.LocalEndpoint, dead }, FastFailover());
+            try
+            {
+                await Task.Delay(1500);
+                long accepted = client.Clock.Status.AcceptedSamples;
+                Console.WriteLine($"  dead standby: {accepted} samples accepted in 1.5 s");
+                Check(accepted >= 25, $"{accepted} samples");
+                Check(client.CurrentHostIndex == 0 && !client.Hosts[1].Responding, "stays on the live host");
+            }
+            finally { await Close(client); }
         });
 
         return passed;

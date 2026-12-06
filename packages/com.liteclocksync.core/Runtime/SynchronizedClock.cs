@@ -69,7 +69,8 @@ namespace LiteClockSync
 
         private ClockStatus GetStatus(double local)
         {
-            var age = model.Count == 0 ? double.PositiveInfinity : Math.Max(0, local - model.LastSample);
+            // 測定の窓だけを捨てた（Ready のまま測定が0個の）間は、最後の測定からの経過で判定する。
+            var age = model.Count == 0 && !model.Ready ? double.PositiveInfinity : Math.Max(0, local - model.LastSample);
             var state = stopped ? SyncState.Stopped : !model.Ready ? SyncState.Acquiring :
                 age > staleAfter ? SyncState.Holdover : SyncState.Synchronized;
             return new ClockStatus(state, model.Session, model.Count, model.LastRtt, age, model.Drift * 1e6,
@@ -79,6 +80,10 @@ namespace LiteClockSync
         internal void Add(ulong session, double t1, double t2, double t3, double t4)
         { lock (gate) { model.Add(session, t1, t2, t3, t4); } }
         internal void Stop() { lock (gate) { stopped = true; } }
+        /// <summary>モデルのセッションID。測定をまだ受けていなければ0。</summary>
+        internal ulong Session { get { lock (gate) { return model.Session; } } }
+        /// <summary>測定の窓だけを捨てる。読みと速度は続く（同じセッションIDのホストへ移ったとき）。</summary>
+        internal void DropWindow() { lock (gate) { model.DropWindow(); } }
     }
 
     internal sealed class ClockModel

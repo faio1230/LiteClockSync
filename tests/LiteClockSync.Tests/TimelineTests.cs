@@ -15,6 +15,9 @@ internal static class TimelineTests
     static ClientOptions FastClock() => new ClientOptions
     { PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), MinimumSamples = 2 };
     static TimelineClientOptions Poll(int milliseconds) => new TimelineClientOptions { PollInterval = TimeSpan.FromMilliseconds(milliseconds) };
+    // 即時通知の試験用。問い合わせは2秒ごとなので、それより速く届いたものは通知による。
+    static TimelineClientOptions SlowPoll() => new TimelineClientOptions
+    { PollInterval = TimeSpan.FromSeconds(2), FreewheelAfter = TimeSpan.FromSeconds(10) };
 
     static async Task Until(Func<bool> condition, int milliseconds = 5000)
     {
@@ -364,6 +367,73 @@ internal static class TimelineTests
                 Check(!client.TryRead(out _, out var closed) && closed.State == TimelineSyncState.Closed, "TryRead after dispose");
             }
             finally { await CloseAll(client, clockClient, host, clockHost); }
+        });
+
+        await AsyncTest("timeline push reaches clients before next poll", async () =>
+        {
+            var clockHost = LiteClockSyncHost.Start(Loopback0);
+            var host = TimelineHost.Start(clockHost, Loopback0, FrameRate.Fps30);
+            var clockClient = LiteClockSyncClient.Connect(clockHost.LocalEndpoint, FastClock());
+            var client = TimelineClient.Connect(clockClient, host.LocalEndpoint, SlowPoll());
+            try
+            {
+                await Until(() => client.Status.State == TimelineSyncState.Locked);
+                await Until(() => host.ClientCount == 1);
+                await Task.Delay(300);   // 問い合わせの直後を避ける
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                host.Play();
+                await Until(() => client.TryRead(out var p, out _) && p.Playing, 1000);
+                Check(watch.ElapsedMilliseconds < 500, $"play took {watch.ElapsedMilliseconds} ms with a 2 s poll");
+                watch.Restart(); host.Stop();
+                await Until(() => client.TryRead(out var p, out _) && !p.Playing, 1000);
+                Check(watch.ElapsedMilliseconds < 500, "stop arrived by push");
+            }
+            finally { await CloseAll(client, clockClient, host, clockHost); }
+        });
+
+        await AsyncTest("timeline host forgets silent clients", async () =>
+        {
+            var clockHost = LiteClockSyncHost.Start(Loopback0);
+            var host = TimelineHost.Start(clockHost, Loopback0, FrameRate.Fps30);
+            var clockClient = LiteClockSyncClient.Connect(clockHost.LocalEndpoint, FastClock());
+            var client = TimelineClient.Connect(clockClient, host.LocalEndpoint, SlowPoll());
+            var raw = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var crowd = new List<UdpClient>();
+            try
+            {
+                await Until(() => host.ClientCount == 1);
+                var query = TimelinePacket.NewQuery(1).Encode();
+                await raw.SendAsync(query, query.Length, host.LocalEndpoint);
+                await Until(() => host.ClientCount == 2);
+                IPEndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                host.Locate(123);
+                int pushes = 0; raw.Client.ReceiveTimeout = 200;
+                try { while (true) { var bytes = raw.Receive(ref from); if (TimelinePacket.TryDecode(bytes, out var pk) && pk.Sequence == 0 && pk.Body.AnchorFrame == 123) pushes++; } }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { }
+                Check(pushes == 3, $"expected 3 pushes, got {pushes}");
+                await Task.Delay(3300);
+                Check(host.ClientCount == 1, "silent client forgotten after 3 s");
+                host.Locate(456); raw.Client.ReceiveTimeout = 300;
+                try { raw.Receive(ref from); throw new Exception("push sent to a forgotten client"); }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { }
+
+                // 上限256件。超えた相手は覚えないが、応答は返す。
+                for (int i = 0; i < 260; i++)
+                {
+                    var c = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); crowd.Add(c);
+                    await c.SendAsync(query, query.Length, host.LocalEndpoint);
+                }
+                await Until(() => host.ClientCount == 256);
+                var last = crowd[crowd.Count - 1]; last.Client.ReceiveTimeout = 500;
+                Check(TimelinePacket.TryDecode(last.Receive(ref from), out var lr) && lr.Sequence == 1, "client over the limit still gets a reply");
+                await Task.Delay(200);
+                Check(host.ClientCount == 256, $"limit is 256, got {host.ClientCount}");
+            }
+            finally
+            {
+                raw.Dispose(); foreach (var c in crowd) c.Dispose();
+                await CloseAll(client, clockClient, host, clockHost);
+            }
         });
 
         return passed;

@@ -394,7 +394,8 @@ Run tests with **`dotnet run --project tests/LiteClockSync.Tests`**, not `dotnet
 
 - [Wire protocol v1 — 日本語](docs/protocol.md)
 - [Timeline wire protocol v1 — 日本語](docs/timeline-protocol.md)
-- [Heartbeat wire protocol v1 — 日本語](docs/heartbeat-protocol.md)- [Contributing](CONTRIBUTING.md)
+- [Heartbeat wire protocol v1 — 日本語](docs/heartbeat-protocol.md)
+- [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 - [MIT license](LICENSE)
 

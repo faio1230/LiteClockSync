@@ -159,10 +159,10 @@ namespace LiteClockSync.Heartbeat
         private PeerState Judge(Peer peer, double now)
         {
             if (!peer.Seen) return PeerState.Lost;
-            // 間隔の長い送り手は、3周期分を待ってから Lost にする。
-            double effectiveLostAfter = Math.Max(lostAfter, peer.IntervalMilliseconds * 3 / 1000.0);
-            if (now - peer.LastPacketAt > effectiveLostAfter) return PeerState.Lost;
-            if (stallAfter.HasValue && now - peer.CounterChangedAt > stallAfter.Value) return PeerState.Stalled;
+            // 間隔の長い送り手は、3周期分を待ってから Lost・Stalled にする（counter の変化もパケットごとにしか見えないため）。
+            double threePeriods = peer.IntervalMilliseconds * 3 / 1000.0;
+            if (now - peer.LastPacketAt > Math.Max(lostAfter, threePeriods)) return PeerState.Lost;
+            if (stallAfter.HasValue && now - peer.CounterChangedAt > Math.Max(stallAfter.Value, threePeriods)) return PeerState.Stalled;
             return PeerState.Alive;
         }
 

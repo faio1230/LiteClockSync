@@ -118,6 +118,21 @@ namespace LiteClockSync.Heartbeat
             }
         }
 
+        /// <summary>
+        /// <see cref="Until"/> と同じく <paramref name="deadlineTicks"/> まで待つが、最後のスピンをせずOSの待ちだけを使う。
+        /// 期限を少し過ぎて戻ることがある代わりにCPUをほとんど使わない。周期さえ保てばよい処理（判定など）に使う。
+        /// </summary>
+        public static void UntilCoarse(long deadlineTicks, ManualResetEventSlim stop)
+        {
+            while (!stop.IsSet)
+            {
+                long remaining = deadlineTicks - Stopwatch.GetTimestamp();
+                if (remaining <= 0) return;
+                long osTicks = Math.Min(remaining, Stopwatch.Frequency * MaxOsWaitMilliseconds / 1000);
+                if (!WaitOnTimer(osTicks)) stop.Wait(1);
+            }
+        }
+
         /// <summary>このスレッドの待機タイマーを閉じる。待ちに使ったスレッドが終わる前に呼ぶ。</summary>
         public static void ReleaseCurrentThread()
         {

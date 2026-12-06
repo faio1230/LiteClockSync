@@ -341,6 +341,28 @@ internal static class HeartbeatTests
             Check(changes.Count == 1 && Is(changes[0], PeerState.Alive, PeerState.Lost), "Lost 3.1 s after the last packet");
         });
 
+        Test("heartbeat tracker extends the stall threshold for slow senders", () =>
+        {
+            var tracker = new PeerTracker(0.1, 0.1);
+            var changes = new List<PeerChangedEventArgs>();
+            var seen = new List<(PeerState from, PeerState to, int tenths)>();
+            // 1秒ごとのパケット。0〜5秒は counter が毎回進み、6〜12秒は止まる。0.1秒ごとに判定する。
+            for (int tenths = 0; tenths <= 120; tenths++)
+            {
+                if (tenths % 10 == 0)
+                {
+                    int second = tenths / 10;
+                    tracker.Receive(PeerA, Packet(0, 1, (ulong)second + 1, (ulong)Math.Min(second, 5), 1000), tenths / 10.0);
+                }
+                tracker.Evaluate(tenths / 10.0, changes);
+                foreach (var c in changes) seen.Add((c.Previous, c.Current, tenths));
+                changes.Clear();
+            }
+            // counter は5秒に止まった。8.0秒はちょうど3秒で、まだ Stalled にしない。
+            var expected = new[] { (PeerState.Lost, PeerState.Alive, 0), (PeerState.Alive, PeerState.Stalled, 81) };
+            Check(seen.SequenceEqual(expected), "transitions " + string.Join(", ", seen));
+        });
+
         Test("heartbeat monitor options", () =>
         {
             Throws<ArgumentOutOfRangeException>(() => new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(1) }, "LostAfter 1 ms");

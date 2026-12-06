@@ -29,6 +29,7 @@ namespace LiteClockSync.Heartbeat
 
         /// <summary>
         /// counter が最後に変わってからこれを超えたら <see cref="PeerState.Stalled"/>。null で無効。設定するなら3ms以上1分以下。既定は100ms。
+        /// 相手の送信間隔の3倍のほうが長ければ、そちらを使う。
         /// </summary>
         public TimeSpan? StallAfter
         {
@@ -209,7 +210,8 @@ namespace LiteClockSync.Heartbeat
                 while (true)
                 {
                     due += EvaluatePeriod;
-                    PreciseWait.Until(due, stop);
+                    // 判定に1ms未満の精度はいらないので、スピンしない待ちを使う。
+                    PreciseWait.UntilCoarse(due, stop);
                     long woke = Stopwatch.GetTimestamp();
                     // 遅れたら詰めて回さず、起きた時刻から取り直す。
                     if (due + EvaluatePeriod <= woke) due = woke;

@@ -9,7 +9,7 @@
 
 Lite Clock Sync gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
 
-The name is provisional. This is an **experimental 0.2.0 implementation**. It measures round trips with the four-timestamp exchange also used by NTP and PTP. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, is not a simplified version of any of them, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
+This is an **experimental 0.2.0 implementation**. It measures round trips with the four-timestamp exchange also used by NTP and PTP. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, is not a simplified version of any of them, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
 
 ## Features and scope
 

@@ -1,4 +1,4 @@
-# Lite Clock Sync（仮称）
+# Lite Clock Sync
 
 [![ビルドとテスト](https://github.com/faio1230/LiteClockSync/actions/workflows/ci.yml/badge.svg)](https://github.com/faio1230/LiteClockSync/actions/workflows/ci.yml)
 

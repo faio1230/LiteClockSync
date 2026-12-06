@@ -79,7 +79,7 @@ namespace LiteClockSync.Heartbeat
     }
 
     /// <summary>
-    /// Stopwatch の時刻まで、ミリ秒より細かく待つ。残りが2msを超える間はOSの待ち、2ms以下は Yield とスピンで締める。
+    /// Stopwatch の時刻まで、ミリ秒より細かく待つ。残りが0.5msを超える間はOSの待ち、0.5ms以下は Yield とスピンで締める。
     /// Windowsでは高分解能の待機タイマーを使う（<c>Thread.Sleep(1)</c> が約15.6ms刻みになる環境があるため）。
     /// タイマーはスレッドごとに作り、<see cref="ReleaseCurrentThread"/> で閉じる。作れない環境とWindows以外では <c>Thread.Sleep(1)</c> を使う。
     /// </summary>
@@ -92,7 +92,10 @@ namespace LiteClockSync.Heartbeat
         // 1回のOSの待ちの上限。stop を確かめる間隔になる。
         private const int MaxOsWaitMilliseconds = 10;
 
-        private static readonly long SpinThreshold = Stopwatch.Frequency * 2 / 1000;
+        // Windowsでの実測で、8ms間隔のCPUが2msでは1コアの約23%、0.5msでは約4%、p99はどちらも8.4ms以下だったため0.5msにした。
+        private const double SpinWindowMilliseconds = 0.5;
+
+        private static readonly long SpinThreshold = (long)(Stopwatch.Frequency * SpinWindowMilliseconds / 1000);
         private static readonly bool IsWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
         // このスレッドの待機タイマー。0は未作成、TimerUnavailable は作成に失敗した印。

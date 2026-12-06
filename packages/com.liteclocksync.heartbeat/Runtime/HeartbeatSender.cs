@@ -152,12 +152,12 @@ namespace LiteClockSync.Heartbeat
             catch (SocketException) { }
         }
 
-        // Windowsでだけ設定する。対応していない実行環境（一部のUnity）では、例外を捨てて Send の catch に任せる。
+        // Windowsでだけ設定する。対応していない実行環境（一部のUnityなど）では、どんな例外も捨てて Send の catch に任せる。
         private static void IgnoreConnectionReset(Socket socket)
         {
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
             try { socket.IOControl(SioUdpConnReset, new byte[4], null); }
-            catch (Exception ex) when (ex is SocketException || ex is NotSupportedException || ex is PlatformNotSupportedException) { }
+            catch (Exception) { }
         }
     }
 }

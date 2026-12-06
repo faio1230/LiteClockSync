@@ -9,7 +9,7 @@
 
 Lite Clock Sync gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
 
-The name is provisional. This is an **experimental 0.2.0 implementation**, inspired by PTP and NTP timestamp exchange. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
+The name is provisional. This is an **experimental 0.2.0 implementation**. It measures round trips with the four-timestamp exchange also used by NTP and PTP. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, is not a simplified version of any of them, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
 
 ## Features and scope
 
@@ -122,6 +122,8 @@ Host (start timecode and frame rate are optional):
 dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30
 ```
 
+The arguments are positional (bind IP, start timecode, frame rate). To give a frame rate, give the start timecode as well.
+
 Client (replace the example address with the host's LAN IP):
 
 ```sh
@@ -174,9 +176,11 @@ if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
 }
 ```
 
+`TimelinePosition.ExactFrame` is the position including the fraction inside the current frame (rounding it down gives `Frame`), and the host gives the same kind of position through `TimelineHost.Position`.
+
 When stopping, dispose the timeline first and then the clock, and await `Completion` if needed. Timeline hosts and clients do not dispose the clock host or client.
 
-`Report(playing, frame, hostSecondsAtFrameStart)` is the entry point for converter applications that take the position from an external playback system such as LTC/MTC. It means "`frame` started at shared-clock time `hostSecondsAtFrameStart`" and may be called every frame. If the play/stop state is unchanged and the difference is within the tolerance (`ReportToleranceFrames`, 0.5 frames by default), nothing happens and clients are not notified. Only a larger difference becomes a new state. Converter applications themselves are not part of this repository.
+`Report(playing, frame, hostSecondsAtFrameStart)` is the entry point for converter applications that take the position from an external playback system such as LTC/MTC. It means "`frame` started at shared-clock time `hostSecondsAtFrameStart`" and may be called every frame. If the play/stop state is unchanged and the difference is within the tolerance (`ReportToleranceFrames`, 0.5 frames by default), nothing happens and clients are not notified. A change of play/stop state or a larger difference becomes a new state. A negative, NaN or infinite `hostSecondsAtFrameStart` throws `ArgumentOutOfRangeException`. Converter applications themselves are not part of this repository.
 
 `TimelineChanged` is raised when a new state is adopted, and `StateChanged` when the state below changes. Both are raised on the network thread; in Unity or other UI code, hand the work over to the main thread. Exceptions from handlers are ignored and communication continues. `TimelineChanged.FrameDelta` is the difference between the new and old positions at the same time, in frames. Whether it is a small correction or a large jump is for the application to decide.
 
@@ -188,9 +192,9 @@ When stopping, dispose the timeline first and then the clock, and await `Complet
 | `Locked` | A state has been received, most recently within three seconds by default. A position is available. |
 | `Freewheel` | No state from the host for more than three seconds by default. The position keeps being computed from the last state and is available. |
 | `NoSignal` | `FreewheelLimit` is set and no state has arrived within it. No position. |
-| `Closed` | Disposed. No position. |
+| `Closed` | Disposed, or the network processing has ended (with the exception in `Completion`). No position. |
 
-`TryRead` returns `true` only in `Locked` and `Freewheel`. When the host sends a stopped state, the client's position stops too. Whether to keep running or to stop when the signal is lost is up to the application; by default there is no limit and the position keeps running. To stop, set a limit as below. `TimelineStatus.SecondsSinceHost` gives the seconds since the last state was received.
+`Freewheel` and `NoSignal` return to `Locked` when the client receives a state it adopts under the acceptance rules, or a state with the same instance and the same revision (see the [timeline wire protocol](docs/timeline-protocol.md)). `TryRead` returns `true` only in `Locked` and `Freewheel`. When the host sends a stopped state, the client's position stops too. Whether to keep running or to stop when the signal is lost is up to the application; by default there is no limit and the position keeps running. To stop, set a limit as below. `TimelineStatus.SecondsSinceHost` gives the seconds since the last state was received.
 
 ```csharp
 var options = new TimelineClientOptions { FreewheelLimit = TimeSpan.FromSeconds(5) };

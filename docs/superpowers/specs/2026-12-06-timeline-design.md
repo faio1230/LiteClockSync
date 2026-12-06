@@ -109,11 +109,13 @@ Lite Clock Sync（LCS）の共通時計の上に、「いまタイムコード�
 - `Report` は毎フレーム呼ばれてよい。再生中か停止中かが同じで、報告された位置が現在の状態から計算した位置と許容幅（既定は半フレーム、変更可）以内なら、何もしない。改訂番号は増えず、通知も送らない。許容幅を超えたときだけ新しい状態として採用し、通知する。これで、LTC／MTC由来の細かい揺らぎはクライアントへ伝わらず、DAWとホストの時計の進み方の差が積もったときだけ位置が補正される。
 - フレームレートは動作中に変更できる（`SetFrameRate(FrameRate rate)`）。変更は状態の変化として扱い、クライアントへ通知する。
 - 現在の状態と位置の読み取り。
+- `TimelineHost.Position`: 状態と時刻を1回ずつ読んだ位置（`TimelinePosition`）。フレーム、レート、再生中かどうか、`ExactFrame` が食い違わない。最終レビューで追加。
 
 クライアント側:
 
 - `TimelineClient.Connect(LiteClockSyncClient clock, IPEndPoint host)`
 - `TryRead(out TimelinePosition position, out TimelineStatus status)`。時計の `TryRead` と同じ流儀で、位置を出せないときはfalse。
+- `TimelinePosition.ExactFrame`: フレームの中の端数を含む位置（フレーム単位）。`Frame` と同じ計算から求め、小数点以下を切り捨てると `Frame` になる。停止中は `Frame` と同じ。最終レビューで追加。
 - `event` による状態変化の通知（再生・停止・位置の飛び・フレームレートの変更・状態の遷移）。位置の飛びには、直前の位置からの差（フレーム数）を添える。小さな補正と大きな移動の区別は利用側が行う。通信用のスレッドから呼ばれることを文書に明記する。
 
 共通:

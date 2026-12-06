@@ -6,7 +6,7 @@
 
 LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。試作版 v0.2.0。
 
-純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。PTP・NTPの時刻交換の考え方を参考にした独自方式で、IEEE 1588・Meta SPTPとは通信互換性がありません。
+純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。時刻の交換には、NTPやPTPでも使われている4つのタイムスタンプによる往復測定を使います。IEEE 1588・Meta SPTP・NTPとは通信互換性がなく、それらの簡易版でもありません。
 
 **試作段階です。再生タイムラインの配信は `LiteClockSync.Timeline` で提供します。LTC／MTCとの変換はこのリポジトリの対象外です。** ホスト基準の共通時計と、その上で再生位置を配るタイムライン層を提供します。LTC同期より高精度であるという比較検証は行っていません。
 
@@ -113,6 +113,8 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30
 ```
 
+引数は順番どおり（待ち受けるIP、開始位置、フレームレート）です。フレームレートを指定するときは開始位置も指定します。
+
 クライアント側（IPをホストのLAN内IPに変更）:
 
 ```powershell
@@ -165,9 +167,11 @@ if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
 }
 ```
 
+`TimelinePosition.ExactFrame`はフレームの中の端数を含む位置で（小数点以下を切り捨てると`Frame`）、ホスト側でも`TimelineHost.Position`で同じ形の位置を読めます。
+
 終了時はタイムライン、時計の順に`Dispose`し、必要なら`Completion`を待ちます。タイムラインのホスト・クライアントは時計のホスト・クライアントを破棄しません。
 
-`Report(playing, frame, hostSecondsAtFrameStart)`は、LTC／MTCなど外部の再生系から位置を受け取る変換アプリ向けの入口です。「共通時刻`hostSecondsAtFrameStart`に`frame`が始まった」という意味で、毎フレーム呼んでかまいません。再生中かどうかが同じで、ずれが許容幅（`ReportToleranceFrames`、既定0.5フレーム）以内なら何もせず、クライアントへも知らせません。許容幅を超えたときだけ新しい状態として配ります。変換アプリ自体はこのリポジトリには含みません。
+`Report(playing, frame, hostSecondsAtFrameStart)`は、LTC／MTCなど外部の再生系から位置を受け取る変換アプリ向けの入口です。「共通時刻`hostSecondsAtFrameStart`に`frame`が始まった」という意味で、毎フレーム呼んでかまいません。再生中かどうかが同じで、ずれが許容幅（`ReportToleranceFrames`、既定0.5フレーム）以内なら何もせず、クライアントへも知らせません。再生・停止が変わったときと、許容幅を超えたときだけ新しい状態として配ります。`hostSecondsAtFrameStart`が負、NaN、無限大のときは`ArgumentOutOfRangeException`を投げます。変換アプリ自体はこのリポジトリには含みません。
 
 `TimelineChanged`は新しい状態を採用したとき、`StateChanged`は下の状態が変わったときに発生します。どちらも通信スレッドから呼ばれます。Unityなどで画面を更新する場合は、メインスレッドへ渡してください。ハンドラーの例外は無視され、通信は続きます。`TimelineChanged`の`FrameDelta`は、同じ時刻で比べた新旧の位置の差（フレーム数）です。小さな補正か大きな移動かは利用側で判断します。
 
@@ -177,9 +181,9 @@ if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
 - `Locked`: 状態を受け取っていて、最後に受けてから既定で3秒以内です。位置を出します。
 - `Freewheel`: 既定で3秒を超えてホストから状態が届いていません。最後の状態で位置を計算し続けます。位置を出します。
 - `NoSignal`: `FreewheelLimit`を設定していて、それを超えて状態が届いていません。位置を出しません。
-- `Closed`: 破棄後です。位置を出しません。
+- `Closed`: 破棄後、または通信処理が終了した後（`Completion`に例外）です。位置を出しません。
 
-`TryRead`は`Locked`と`Freewheel`のときだけtrueを返します。ホストが停止中の状態を送った場合は、クライアントの位置も止まります。信号が途切れた場合に走り続けるか止めるかは、利用するアプリが決めます。既定では上限なしで走り続けます。止める場合は次のように上限を設定します。`TimelineStatus.SecondsSinceHost`で最後に状態を受けてからの秒も読めます。
+`Freewheel`と`NoSignal`は、採用規則で採用した状態か、同じインスタンス・同じ改訂番号の状態を受けると`Locked`に戻ります（[タイムライン通信仕様](docs/timeline-protocol.md)）。`TryRead`は`Locked`と`Freewheel`のときだけtrueを返します。ホストが停止中の状態を送った場合は、クライアントの位置も止まります。信号が途切れた場合に走り続けるか止めるかは、利用するアプリが決めます。既定では上限なしで走り続けます。止める場合は次のように上限を設定します。`TimelineStatus.SecondsSinceHost`で最後に状態を受けてからの秒も読めます。
 
 ```csharp
 var options = new TimelineClientOptions { FreewheelLimit = TimeSpan.FromSeconds(5) };

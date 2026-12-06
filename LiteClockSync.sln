@@ -23,6 +23,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LiteClockSync.Timecode", "s
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LiteClockSync.Heartbeat", "src\LiteClockSync.Heartbeat\LiteClockSync.Heartbeat.csproj", "{92223807-AFA0-4492-8C78-606F7A02CB86}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LiteClockSync.Heartbeat.Sample", "samples\LiteClockSync.Heartbeat\LiteClockSync.Heartbeat.Sample.csproj", "{30326EDC-445E-4DD8-AC6D-70991F997C21}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -60,6 +62,10 @@ Global
 		{92223807-AFA0-4492-8C78-606F7A02CB86}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{92223807-AFA0-4492-8C78-606F7A02CB86}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{92223807-AFA0-4492-8C78-606F7A02CB86}.Release|Any CPU.Build.0 = Release|Any CPU
+		{30326EDC-445E-4DD8-AC6D-70991F997C21}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{30326EDC-445E-4DD8-AC6D-70991F997C21}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{30326EDC-445E-4DD8-AC6D-70991F997C21}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{30326EDC-445E-4DD8-AC6D-70991F997C21}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{4DDA3CE0-5130-4597-A110-29C4A8B2F58E} = {319FC97C-8C99-4A29-A57D-147FC6A42866}
@@ -69,5 +75,6 @@ Global
 		{FF7C9B65-C571-4250-8E2D-9F635E73B352} = {319FC97C-8C99-4A29-A57D-147FC6A42866}
 		{D36683DB-86E2-437F-AAFF-46451D82092B} = {29F9AF07-14B6-4411-BDD9-3E0BF76F1BE8}
 		{92223807-AFA0-4492-8C78-606F7A02CB86} = {319FC97C-8C99-4A29-A57D-147FC6A42866}
+		{30326EDC-445E-4DD8-AC6D-70991F997C21} = {29F9AF07-14B6-4411-BDD9-3E0BF76F1BE8}
 	EndGlobalSection
 EndGlobal

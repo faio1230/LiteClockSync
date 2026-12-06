@@ -4,7 +4,7 @@
     <LangVersion>8.0</LangVersion>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Description>LAN内のホストを基準に、アプリケーションで共通の時間軸を使うための時刻同期ライブラリ。</Description>
     <Authors>FAIO</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

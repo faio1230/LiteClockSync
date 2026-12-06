@@ -4,17 +4,17 @@
 
 [English README](README.en.md) · [MITライセンス原文](LICENSE) · [ライセンス参考訳](docs/license-ja.md)
 
-LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量なライブラリ。試作版 v0.2.0（Heartbeat層は未リリースの0.3.0で追加）。
+LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量なライブラリ。試作版 v0.2.0（Heartbeat層とホストの冗長化は未リリースの0.3.0で追加）。
 
 純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。時刻の交換にはNTPやPTPでも使われている4つのタイムスタンプによる往復測定を使います。
 
-**試作段階です。** Lite Clock Sync（LCS）は次の3つの層からなります。
+**試作段階です。** Lite Clock Sync（LCS）の本体はClock（共通時計）です。TimelineとHeartbeatは、必要なときに追加する機能です。
 
-| 層 | 役割 | 名前空間 / UPMパッケージ | 既定のUDPポート |
-|---|---|---|---|
-| Clock | ホストを基準にした共通時計を配る（コア） | `LiteClockSync` / `com.liteclocksync.core` | 45880 |
-| Timeline | Clockの上で、再生中かどうかと再生位置、フレームレートを配る | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
-| Heartbeat | 機器が動いているかを知らせ合い、停止を検知する。ClockにもTimelineにも依存しない | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
+| 層 | 位置づけ | 役割 | 名前空間 / UPMパッケージ | 既定のUDPポート |
+|---|---|---|---|---|
+| Clock | 本体（コア） | ホストを基準にした共通時計を配る。2台のホストを互いの予備にもできる | `LiteClockSync` / `com.liteclocksync.core` | 45880 |
+| Timeline | 追加の機能。Clockが必要 | Clockの上で、再生中かどうかと再生位置、フレームレートを配る | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
+| Heartbeat | 追加の機能。Clockに依存せず、単独でも使える | 機器が動いているかを知らせ合い、停止を検知する | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
 
 タイムコード（時:分:秒:フレーム）はTimelineの位置の表示形式の1つです。用途の例は、Unity、C#のアプリ、Unreal Engineなどでの同期再生です。LTC／MTCを受け取って変換するアプリと組み合わせれば、LTC／MTCの再生位置をLAN内の機器へ配って同期再生する用途にも使えます。LTC同期より高精度であるという比較検証は行っていません。
 
@@ -22,6 +22,7 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 
 - 外部の実行時ライブラリに依存しない純C#のコア。
 - 明示的に指定した1台のホストに、複数のクライアントがそれぞれ同期。
+- ホストの冗長化: 2台のホストを互いの予備にすると、片方が止まってもClockの時刻とTimelineの位置を配り続け、クライアントはもう一方へ移る。
 - 48バイトの要求と48バイトの応答によるUDP時刻交換。
 - 時刻差・周波数差の推定、遅延の大きい測定の除外、段階的な位相補正。
 - 同期状態の取得と、セッションIDによるホスト再起動の検出。
@@ -209,9 +210,119 @@ using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881)
 
 Timeline層は位置を配る仕組みで、別PC間で同じフレームを表示する精度は測定していません。ループバックのテストは同一PCでの結果です。
 
+## ホストの冗長化: 2台のホストで備える
+
+ClockとTimelineのホストを2台用意して、互いの予備にできます。片方のホストが止まると、もう一方が同じセッションIDのまま時刻と再生位置を配り続け、クライアントはそちらへ移ります。同じセッションIDのまま移るので、時刻の読みは段差なく続き、Timelineの位置も飛びません。ホスト1台の構成は、今までと同じ書き方・同じパケットで動きます。
+
+この仕組みはHeartbeat層を使いません。2台のホストは、Clockの問い合わせで互いを見ています。Heartbeat層は、再生機（主と予備）の停止を検知して、出力を切り替える合図に使うためのものです。
+
+- 2台のホストは互いを相手（`HostOptions.Peer`）にし、1台だけを「副」（`Secondary = true`）にします。片方だけに相手を設定した構成は対象外です。
+- 一方が`Reference`（時刻の基準）、もう一方が`Following`（相手に同期して同じ時刻を配る）になります。`Following`のホストは、相手の応答が既定で1秒途絶えると`Reference`に昇格します。
+- 2台とも`Reference`になったとき（下の限界を参照）は、「副」が譲ります。ただしセッションIDが違い、時刻の差が1秒以上あるときは、あとから始まった系列が譲ります。「副」の設定が2台で同じなら`PeerConflict`イベントで知らせ、自動では解消しません。
+- Timelineのホストは、土台のClockのホストが`Reference`の間だけ書き込めます。それ以外の間は相手の状態を写して配り、`Play`などの操作は`InvalidOperationException`になります。`Report`は何もしません。
+- クライアントは候補を順序つきで受け取り、先頭の候補から始めます。現在のホストの応答が既定で1秒途絶えると、応答しているほかの候補へ移ります。止まったホストが復帰しても、自動では元のホストへ戻りません。本番中に2回目の切り替えが起きるのを避けるためです。復帰したホストは`Following`として予備に回ります。
+
+詳しい規則と既定値は[通信仕様のホストの冗長化](docs/protocol.md#ホストの冗長化)と[タイムライン通信仕様のホストの冗長化](docs/timeline-protocol.md#ホストの冗長化)を参照してください。
+
+### C#から使う
+
+ホスト側（2台とも同じコードで、相手のアドレスと`Secondary`だけを変えます）:
+
+```csharp
+using System;
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+// こちらは192.0.2.10の「主」。192.0.2.11では peerIp を192.0.2.10にし、Secondary = true にする。
+var peerIp = IPAddress.Parse("192.0.2.11");
+using var clock = LiteClockSyncHost.Start(
+    new IPEndPoint(IPAddress.Any, LiteClockSyncHost.DefaultPort),
+    new HostOptions { Peer = new IPEndPoint(peerIp, LiteClockSyncHost.DefaultPort), Secondary = false });
+using var timeline = TimelineHost.Start(
+    clock, new IPEndPoint(IPAddress.Any, TimelineHost.DefaultPort),
+    new IPEndPoint(peerIp, TimelineHost.DefaultPort), FrameRate.Fps30, startFrame: 108000);
+
+// どちらも通信スレッドから呼ばれる。
+clock.RoleChanged += (_, e) => Console.WriteLine($"role: {e.Previous} -> {e.Current}");
+clock.PeerConflict += (_, _) => Console.WriteLine("both hosts have the same Secondary setting");
+timeline.WritableChanged += (_, writable) => Console.WriteLine(writable ? "writable" : "read-only");
+
+// Start はすぐに返る。役割が決まるまで（相手を探す間、既定で最大5秒）は応答しない。
+await clock.WaitForReadyAsync();
+
+// 書き込めるのは、このホストのClockが Reference の間だけ。
+if (timeline.IsWritable) timeline.Play();
+```
+
+クライアント側:
+
+```csharp
+using System;
+using System.Linq;
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+var hostIps = new[] { IPAddress.Parse("192.0.2.10"), IPAddress.Parse("192.0.2.11") };
+using var clock = LiteClockSyncClient.Connect(
+    hostIps.Select(ip => new IPEndPoint(ip, LiteClockSyncHost.DefaultPort)));
+// Clockの候補と同じ数・同じ順で渡す。数が違えば ArgumentException。順序の違いは検出できない。
+using var timeline = TimelineClient.Connect(
+    clock, hostIps.Select(ip => new IPEndPoint(ip, TimelineHost.DefaultPort)));
+
+// 通信スレッドから呼ばれる。SameSession なら時刻の読みは段差なく続いている。
+clock.CurrentHostChanged += (_, e) =>
+    Console.WriteLine($"host: {e.Previous} -> {e.Current} (same session: {e.SameSession})");
+
+// 本番前に、予備のホストが応答しているかを確かめられる。
+foreach (HostCandidateStatus host in clock.Hosts)
+{
+    Console.WriteLine($"{host.EndPoint} current={host.IsCurrent} responding={host.Responding} {host.Role}");
+}
+```
+
+- 相手を設定したホストの`Start`はすぐに返ります。役割が決まるまでは`IsReady`がfalse、`SessionId`が0、`Role`が`Following`で、`Now`は`InvalidOperationException`を投げ、`TryRead`はfalseを返します。
+- 写す状態をまだ受けていないTimelineのホストでは、`Position`・`CurrentFrame`・`Playing`・`FrameRate`が`InvalidOperationException`を投げ、`TryRead(out position)`はfalseを返します。
+- 候補が1つのクライアントは今までと同じ動きをします。`FailoverAfter`と`StandbyPollInterval`の範囲は、候補が2つ以上のときだけ確かめます。
+
+### 操作の出し先はアプリが決める
+
+LCSは再生・停止などの操作を相手のホストへ転送しません。主のホストが止まったこと、予備が昇格したこと、書き込めるようになったことを、Clockの`RoleChanged`とTimelineの`WritableChanged`で知らせるだけです。アプリはこれらを受けて、操作の出し先を決めます（予備のホストの上で操作を続ける、別のPCの操作アプリへ知らせる、など）。
+
+再生機の出力をスイッチャー（ATEM、vMix、OSCで操作する機器など）で切り替える場合も、LCSは検知して知らせるだけです。スイッチャーへの送信は、このリポジトリには含まず、別のリポジトリのアダプタで行います。
+
+### デモ
+
+タイムコードのデモで2台構成を試せます。2台のホストはそれぞれ相手のIPを指定し、1台を`primary`、もう1台を`secondary`にします。
+
+```powershell
+# 192.0.2.10 で
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30 192.0.2.11 primary
+# 192.0.2.11 で
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30 192.0.2.10 secondary
+# クライアントで
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.0.2.10 192.0.2.11
+```
+
+- ホストは行の末尾に役割（役割が決まる前は`Probing`）と、操作できるか（`writable`・`read-only`）を表示します。役割が変わると1行で知らせます。操作できるのは`Reference`のホストだけで、もう一方でキーを押すと、操作できないことを1行で知らせます。
+- クライアントは行の末尾に、現在のホストの番号（コマンドラインで指定した順で`host 1`・`host 2`）と、もう一方のホストが応答しているかを表示します。現在のホストが変わると1行で知らせます。
+- 1台のPCで試すときは、2台のホストをループバックの別のアドレスで待ち受けさせます（`host 127.0.0.1 01:00:00:00 30 127.0.0.2 primary`と`host 127.0.0.2 01:00:00:00 30 127.0.0.1 secondary`、クライアントは`client 127.0.0.1 127.0.0.2`）。OSによっては、`127.0.0.1`以外のループバックのアドレスを使う前に設定が要ります。
+- デモは状態を表示するだけで、何も切り替えません。
+
+### ホストの冗長化の限界
+
+- 2台のホストの間の回線だけが切れ、クライアントからは両方が見える場合、予備は昇格し、同じセッションIDの`Reference`が2台できます。互いが見えないので解消できません。時刻は2台の発振器の差で少しずつ離れ、Timelineの操作は、操作したホストにつながったクライアントにしか届きません。回線が戻ると「副」が`Following`に回り、「副」で行った操作は捨てられます。
+- 2台の間のパケットが約1秒続けて失われると、予備は誤って昇格します。回線が戻れば自動で1台の`Reference`に戻りますが、その間は上と同じ状態になります。
+- ホストが止まる直前のTimelineの変更が予備に届いていなければ、切り替え後は変更前の状態に戻ります。
+- 予備のホストにつないだクライアントの時刻には、予備と主の同期の誤差が加わります。
+- 0.2.0以前のクライアントは、`Following`のホストと「副」のホストを使えません。「主」のホストが`Reference`の間は、今までどおり通信できます。
+- 3台以上のホスト、ホストの自動発見、認証は対象外です。
+- 切り替えのテストは同一PCのループバックでの結果です。別PC間の切り替えの時間と精度、Unityでの動作は確かめていません。
+
 ## Heartbeat: 機器の停止を検知する
 
-`LiteClockSync.Heartbeat` は、機器が動いているかをLAN内で知らせ合う層です。主と予備の再生機を用意したときに、どちらかが止まったことを数フレーム以内に検知するために使います。ClockにもTimelineにも依存しないので、単独でも使えます。
+`LiteClockSync.Heartbeat` は、機器が動いているかをLAN内で知らせ合う層です。主と予備の再生機を用意したときに、どちらかが止まったことを数フレーム以内に検知するために使います。ClockにもTimelineにも依存しないので、単独でも使えます。ClockとTimelineのホストの冗長化は、Heartbeat層を使わずに動きます。
 
 - 送り手（`HeartbeatSender`）は専用のスレッドから一定間隔（既定8ms）で40バイトのUDPパケットを宛先へ送ります。宛先は複数指定できます。既定ポートはUDP `45882`です。
 - アプリは描画などの1周ごとに`Tick()`を呼び、パケットに載るカウンタ（counter）を進めます。`Tick()`は値を増やすだけで、送信も待ちもしません。`SetStatus(uint)`でアプリが自由に使う値を載せられます。
@@ -379,7 +490,7 @@ dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.16
 
 ## 対象範囲
 
-初版は信頼できるLAN向けです。Timeline層とHeartbeat層を含め、認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。Heartbeat層は機器の停止を検知して知らせるだけで、ClockとTimelineのホストの冗長化（ホストが止まったときに予備のホストへ移る仕組み）は含みません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
+初版は信頼できるLAN向けです。Timeline層とHeartbeat層を含め、認証・暗号化・ディスカバリー（ホストの自動発見）はありません。ホストの冗長化は2台までで、3台以上のホストの構成と、第3の調停役を使った判定はありません。Heartbeat層は機器の停止を検知して知らせるだけで、スイッチャーの切り替えはしません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
 
 ## 構成
 

@@ -4,7 +4,7 @@
     <LangVersion>8.0</LangVersion>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Description>Lite Clock Syncの共通時計の上で、再生位置とタイムコードをLAN内で共有するタイムライン層。</Description>
     <Authors>FAIO</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

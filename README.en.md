@@ -9,15 +9,15 @@
 
 Lite Clock Sync gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
 
-This is an **experimental 0.2.0 implementation** (the Heartbeat layer is added in the unreleased 0.3.0). It measures round trips with the four-timestamp exchange also used by NTP and PTP. No GPS, internet connection, or dedicated timing hardware is required.
+This is an **experimental 0.2.0 implementation** (the Heartbeat layer and host redundancy are added in the unreleased 0.3.0). It measures round trips with the four-timestamp exchange also used by NTP and PTP. No GPS, internet connection, or dedicated timing hardware is required.
 
-Lite Clock Sync (LCS) consists of three layers:
+The main body of Lite Clock Sync (LCS) is Clock, the shared clock. Timeline and Heartbeat are optional features you add when you need them.
 
-| Layer | Role | Namespace / UPM package | Default UDP port |
-|---|---|---|---|
-| Clock | Distributes a shared clock based on one host (the core) | `LiteClockSync` / `com.liteclocksync.core` | 45880 |
-| Timeline | On top of Clock, distributes the play/stop state, the playback position, and the frame rate | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
-| Heartbeat | Lets devices tell each other they are running and detects when one stops. Depends on neither Clock nor Timeline | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
+| Layer | Position | Role | Namespace / UPM package | Default UDP port |
+|---|---|---|---|---|
+| Clock | Main body (the core) | Distributes a shared clock based on a host. Two hosts can back each other up | `LiteClockSync` / `com.liteclocksync.core` | 45880 |
+| Timeline | Optional. Requires Clock | On top of Clock, distributes the play/stop state, the playback position, and the frame rate | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
+| Heartbeat | Optional. Does not depend on Clock and can be used on its own | Lets devices tell each other they are running and detects when one stops | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
 
 Timecode (hours:minutes:seconds:frames) is one display format of a Timeline position. Example uses are synchronized playback in Unity, C# applications, Unreal Engine, and similar.
 
@@ -25,6 +25,7 @@ Timecode (hours:minutes:seconds:frames) is one display format of a Timeline posi
 
 - Pure C# core targeting **.NET Standard 2.1**, with no third-party runtime dependencies.
 - One explicitly configured host and multiple independent clients.
+- Host redundancy: two hosts back each other up. When one stops, the other keeps distributing the Clock time and the Timeline position, and clients move to it.
 - Two 48-byte UDP packets per exchange: one request and one response.
 - Offset estimation, high-delay sample rejection, frequency estimation, and gradual phase correction.
 - Acquisition, synchronized, holdover, and stopped states.
@@ -35,7 +36,7 @@ Timecode (hours:minutes:seconds:frames) is one display format of a Timeline posi
 
 Playback timeline distribution is provided by `LiteClockSync.Timeline`. Combined with an application that reads LTC/MTC and converts it, it can also be used to distribute an LTC/MTC playback position to devices on the LAN for synchronized playback.
 
-**Not implemented:** authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization. The Heartbeat layer detects and reports a stopped device; it does not provide redundancy for the Clock or Timeline host.
+**Not implemented:** authentication, encryption, discovery (automatic host finding), hardware timestamping, genlock, or audio sample-clock synchronization. Host redundancy covers two hosts; three or more hosts and arbitration by a third party are out of scope. The Heartbeat layer detects and reports a stopped device; it does not switch anything.
 
 This prototype is for trusted, small LANs. It has no internet-facing deployment model.
 
@@ -222,9 +223,119 @@ When the host restarts, the clock session changes; the client returns to `Acquir
 
 The Timeline layer distributes positions; the accuracy with which separate computers show the same frame has not been measured. The loopback tests run on a single computer.
 
+## Host redundancy: back up the host with a second one
+
+Two Clock and Timeline hosts can back each other up. When one host stops, the other keeps distributing the time and the playback position under the same session ID, and clients move to it. Because the session ID stays the same, clock readings continue without a step and the Timeline position does not jump. A single-host setup works with the same code and the same packets as before.
+
+This does not use the Heartbeat layer: the two hosts watch each other with Clock queries. The Heartbeat layer is for detecting that a playback machine (main or backup) has stopped, as a cue for switching outputs.
+
+- Each host names the other as its peer (`HostOptions.Peer`), and exactly one of them is the secondary (`Secondary = true`). Setting a peer on only one of the two is not supported.
+- One host is `Reference` (the time reference) and the other is `Following` (synchronized to its peer, serving the same time). When the `Following` host gets no reply from its peer for one second by default, it promotes itself to `Reference`.
+- When both hosts are `Reference` (see the limits below), the secondary yields. If the session IDs differ and the times are one second or more apart, the series that started later yields instead. If both hosts have the same `Secondary` setting, `PeerConflict` reports it; it is not resolved automatically.
+- A Timeline host can be written to only while its Clock host is `Reference`. Otherwise it mirrors its peer's state, operations such as `Play` throw `InvalidOperationException`, and `Report` does nothing.
+- A client takes an ordered list of candidates and starts with the first. When the current host has not replied for one second by default, it moves to another candidate that is replying. When the stopped host returns, the client does not move back automatically, so that a second switch does not happen during a show. The returning host becomes the `Following` backup.
+
+See host redundancy in the [wire protocol](docs/protocol.md#ホストの冗長化) and the [timeline wire protocol](docs/timeline-protocol.md#ホストの冗長化) (Japanese) for the rules and defaults.
+
+### Use from C#
+
+Hosts (both run the same code; only the peer address and `Secondary` differ):
+
+```csharp
+using System;
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+// This is the primary at 192.0.2.10. On 192.0.2.11, set peerIp to 192.0.2.10 and Secondary = true.
+var peerIp = IPAddress.Parse("192.0.2.11");
+using var clock = LiteClockSyncHost.Start(
+    new IPEndPoint(IPAddress.Any, LiteClockSyncHost.DefaultPort),
+    new HostOptions { Peer = new IPEndPoint(peerIp, LiteClockSyncHost.DefaultPort), Secondary = false });
+using var timeline = TimelineHost.Start(
+    clock, new IPEndPoint(IPAddress.Any, TimelineHost.DefaultPort),
+    new IPEndPoint(peerIp, TimelineHost.DefaultPort), FrameRate.Fps30, startFrame: 108000);
+
+// Both are raised on a network thread.
+clock.RoleChanged += (_, e) => Console.WriteLine($"role: {e.Previous} -> {e.Current}");
+clock.PeerConflict += (_, _) => Console.WriteLine("both hosts have the same Secondary setting");
+timeline.WritableChanged += (_, writable) => Console.WriteLine(writable ? "writable" : "read-only");
+
+// Start returns at once. Until the role is decided (while looking for the peer, up to 5 s by default) the host does not reply.
+await clock.WaitForReadyAsync();
+
+// Only a host whose Clock is Reference can be written to.
+if (timeline.IsWritable) timeline.Play();
+```
+
+Clients:
+
+```csharp
+using System;
+using System.Linq;
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+var hostIps = new[] { IPAddress.Parse("192.0.2.10"), IPAddress.Parse("192.0.2.11") };
+using var clock = LiteClockSyncClient.Connect(
+    hostIps.Select(ip => new IPEndPoint(ip, LiteClockSyncHost.DefaultPort)));
+// Same number and order as the Clock candidates. A different number throws ArgumentException; a different order cannot be detected.
+using var timeline = TimelineClient.Connect(
+    clock, hostIps.Select(ip => new IPEndPoint(ip, TimelineHost.DefaultPort)));
+
+// Raised on the network thread. With SameSession, clock readings continued without a step.
+clock.CurrentHostChanged += (_, e) =>
+    Console.WriteLine($"host: {e.Previous} -> {e.Current} (same session: {e.SameSession})");
+
+// Before a show, check that the backup host is replying.
+foreach (HostCandidateStatus host in clock.Hosts)
+{
+    Console.WriteLine($"{host.EndPoint} current={host.IsCurrent} responding={host.Responding} {host.Role}");
+}
+```
+
+- `Start` on a host with a peer returns at once. Until the role is decided, `IsReady` is false, `SessionId` is 0, `Role` is `Following`, `Now` throws `InvalidOperationException`, and `TryRead` returns false.
+- On a Timeline host that has not yet received a state to mirror, `Position`, `CurrentFrame`, `Playing` and `FrameRate` throw `InvalidOperationException`, and `TryRead(out position)` returns false.
+- A client with one candidate behaves as before. The ranges of `FailoverAfter` and `StandbyPollInterval` are checked only with two or more candidates.
+
+### The application decides where operations go
+
+LCS does not forward operations such as play and stop to the other host. It only reports, through the Clock's `RoleChanged` and the Timeline's `WritableChanged`, that the primary host stopped, that the backup was promoted, and that it can now be written to. The application decides where to send operations from these events (keep operating on the backup host, notify a control application on another computer, and so on).
+
+When playback outputs are switched with a switcher (ATEM, vMix, devices controlled over OSC, and so on), LCS likewise only detects and reports. Sending to switchers is not part of this repository; it is done by separate adapters in other repositories.
+
+### Demo
+
+The timecode demo can run two hosts. Each host names the other's IP, one as `primary` and the other as `secondary`.
+
+```sh
+# on 192.0.2.10
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30 192.0.2.11 primary
+# on 192.0.2.11
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30 192.0.2.10 secondary
+# on a client
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.0.2.10 192.0.2.11
+```
+
+- Each host ends its line with its role (`Probing` before the role is decided) and whether it can be controlled (`writable` or `read-only`). A role change is reported on its own line. Only the `Reference` host can be controlled; a key pressed on the other host is answered with a one-line notice.
+- The client ends its line with the number of the current host (`host 1` or `host 2`, in command-line order) and whether the other host is replying. A change of the current host is reported on its own line.
+- To try it on one computer, have the two hosts listen on different loopback addresses (`host 127.0.0.1 01:00:00:00 30 127.0.0.2 primary` and `host 127.0.0.2 01:00:00:00 30 127.0.0.1 secondary`, with `client 127.0.0.1 127.0.0.2`). Some operating systems need configuration before loopback addresses other than `127.0.0.1` can be used.
+- The demo only shows states; it does not switch anything.
+
+### Host redundancy limits
+
+- If only the link between the two hosts goes down while clients can still see both, the backup promotes itself and there are two `Reference` hosts with the same session ID. They cannot see each other, so this cannot be resolved. Their times drift apart slowly with the difference between their oscillators, and Timeline operations reach only the clients connected to the host where they were made. When the link returns, the secondary becomes `Following`, and operations made on the secondary are discarded.
+- If packets between the two hosts are lost for about one second in a row, the backup promotes itself by mistake. When the link recovers, they return to one `Reference` automatically, but until then the situation is the same as above.
+- If the last Timeline change before a host stops has not reached the backup, the state after the switch is the one before that change.
+- Clients connected to the backup host carry the synchronization error between the backup and the primary in addition to their own.
+- Clients of 0.2.0 and earlier cannot use a `Following` host or the secondary host. They can still talk to the primary host while it is `Reference`.
+- Three or more hosts, automatic host discovery, and authentication are out of scope.
+- The failover tests run on loopback on a single computer. Failover time and accuracy between separate computers, and behavior in Unity, have not been checked.
+
 ## Heartbeat: detect a stopped device
 
-`LiteClockSync.Heartbeat` lets devices on the LAN tell each other that they are running. With a main and a backup playback machine, it is used to detect within a few frames that one of them has stopped. It depends on neither Clock nor Timeline and can be used on its own.
+`LiteClockSync.Heartbeat` lets devices on the LAN tell each other that they are running. With a main and a backup playback machine, it is used to detect within a few frames that one of them has stopped. It depends on neither Clock nor Timeline and can be used on its own. Redundancy of the Clock and Timeline hosts works without the Heartbeat layer.
 
 - The sender (`HeartbeatSender`) sends a 40-byte UDP packet from its own thread to its targets at a fixed interval (8 ms by default). Several targets can be given. The default port is UDP `45882`.
 - The application calls `Tick()` once per render loop (or similar), which advances a counter carried in the packet. `Tick()` only increments a value; it neither sends nor waits. `SetStatus(uint)` carries a value of the application's choosing.

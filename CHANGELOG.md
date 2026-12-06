@@ -2,7 +2,7 @@
 
 ## 0.3.0 — 未リリース
 
-- 機器が動いているかを知らせ合うHeartbeat層`LiteClockSync.Heartbeat`を追加（UPMパッケージ`com.liteclocksync.heartbeat`、.NET Standard 2.1プロジェクト`src/LiteClockSync.Heartbeat`）。ClockにもTimelineにも依存せず、コアとTimeline層のコードと通信形式は変更していません。
+- 機器が動いているかを知らせ合うHeartbeat層`LiteClockSync.Heartbeat`を追加（UPMパッケージ`com.liteclocksync.heartbeat`、.NET Standard 2.1プロジェクト`src/LiteClockSync.Heartbeat`）。ClockにもTimelineにも依存しません。Heartbeat層の追加では、コアとTimeline層のコードと通信形式は変更していません（コアとTimeline層の変更は、下のホストの冗長化の項目にまとめています）。
 - `HeartbeatSender`を追加。専用のスレッドから一定間隔（既定8ms、1ms〜1秒）で全宛先へ送ります。宛先ごとに接続済みのソケットを持ち、パケットごとにメモリを確保しません。接続や送信に失敗した宛先は1秒に1回まで接続し直し、ほかの宛先へは送り続けます。`Tick()`でcounterを進め、`SetStatus(uint)`で任意の値を載せられます。
 - `HeartbeatMonitor`を追加。送信元のIPアドレスとchannelの組ごとに`Alive`・`Stalled`・`Lost`を2msごとに判定し、変わると`PeerChanged`を出します。送り手の起動し直しには`Restarted`を付けます。既定のしきい値は`LostAfter`・`StallAfter`とも100msで、実際には相手の送信間隔の3倍との長いほうを使います。`Expect`による相手の登録、`Peers`による相手ごとの状態の読み出し、`HeartbeatMonitorOptions.ForFrameRate`に対応。受信は1つの`SocketAsyncEventArgs`を使い回します。送信元が1つのあいだはパケットごとにメモリを確保しません。前のパケットと違う送信元から届いたときは1パケットあたり約72バイトを確保します（.NET 8で測定。UnityのMono・IL2CPPでは送信・受信とも測っていません）。
 - Heartbeatの通信仕様（40バイト固定、先頭`LCSH`、バージョン1、既定ポート45882）、推奨値、負荷の見積もり、この開発PCでの実測、限界を[docs/heartbeat-protocol.md](docs/heartbeat-protocol.md)に記載。
@@ -10,6 +10,18 @@
 - Heartbeat層のテスト16項目を追加（合計40項目）。ループバックでの結果は同一PCのもので、別PC間・実機での検知時間は測定していません。
 - READMEに、Clock・Timeline・Heartbeatの3層の構成を追加し、層の名前の表記を英語にそろえました。
 - CIのパッケージ作成にHeartbeat層を追加。
+- Clockのホストの冗長化をコアに追加。2台のホストを互いの相手（`HostOptions.Peer`）にすると、一方が`Reference`（時刻の基準）、もう一方が`Following`（相手に同期して同じセッションIDで配る）になり、`Following`のホストは相手の応答が`PromoteAfter`（既定1秒）途絶えると、セッションIDと時刻を保ったまま`Reference`に昇格します。2台とも`Reference`になったときは、セッションIDが違い時刻の差が1秒以上ならあとから始まった系列が、それ以外は「副」（`HostOptions.Secondary`）が譲ります。「副」の設定が2台で同じなら`PeerConflict`を出します。同じセッションIDの中では、役割が変わっても時刻を戻さず、最大1%の速度差で寄せます。この仕組みはHeartbeat層を使いません。
+- `HostRole`、`HostOptions`（`Peer`、`Secondary`、`ProbeTime` 既定3秒、`PromoteAfter` 既定1秒、`PollInterval` 既定250ms）、`HostRoleChangedEventArgs`を追加。`LiteClockSyncHost`に`Start(endpoint, options)`、`Role`、`IsReady`、`WaitForReadyAsync`、`TryRead(out seconds, out sessionId, out role)`、`Peer`、`Secondary`、`RoleChanged`、`PeerConflict`を追加。`Start(endpoint, options)`はすぐに返り、役割が決まるまでは`IsReady`がfalse、`SessionId`が0、`Role`が`Following`で、`Now`は`InvalidOperationException`を投げ、`TryRead`はfalseを返し、要求にも応答しません。`Peer`なしの`Secondary = true`は`ArgumentException`です。
+- LCSPの6バイト目を応答のflagsにしました（bit 0: `Following`、bit 1: 「副」。要求では0）。versionは1のまま、48バイト固定です。相手を設定しないホストの応答は0.2.0と1バイトも変わりません。0.2.0以前のクライアントは、`Following`のホストと「副」のホストの応答を不正な形式として捨てるので、それらのホストを使えません。
+- `LiteClockSyncClient.Connect(IEnumerable<IPEndPoint> hosts, options)`を追加。先頭の候補から始め、現在のホストの応答が`FailoverAfter`（既定1秒）途絶えると、直近`FailoverAfter`の半分以内に応答した候補へ移ります（セッションIDが同じ候補を優先）。同じセッションIDなら時刻の読みを段差なしで続けます。現在のホストの応答が`FailoverAfter`の半分を超えて途絶えている間は、ほかの候補へも`PollInterval`ごとに問い合わせます。元のホストが復帰しても自動では戻りません。`ClientOptions.FailoverAfter`、`ClientOptions.StandbyPollInterval`（既定1秒）、`CurrentHost`、`CurrentHostIndex`、`Hosts`（`HostCandidateStatus`）、`CurrentHostChanged`（`CurrentHostChangedEventArgs`）を追加。新しい設定の範囲は候補が2つ以上のときだけ確かめます。
+- 候補が1つの`LiteClockSyncClient`も、これまで通信スレッドを終わらせて`Completion`を失敗にしていたソケットのエラーで止まらず、応答がなかったものとして動き続けるようにしました。
+- Timelineのホストの冗長化を追加。`TimelineHost.Start(clock, endpoint, peer, rate, startFrame)`で相手のTimelineのホストと組むと、Clockが`Reference`の間だけ書き込め、それ以外の間は相手の状態をinstanceと改訂番号ごと写して配ります。昇格では改訂番号を1,000,000進め、2台とも書き込める状態になったあとは改訂番号で追い越して、改訂番号を戻さずに1台の状態にそろえます。`IsWritable`、`WritableChanged`、`TryRead(out position)`を追加。書き込めない間の`Play`・`Stop`・`Locate`・`SetFrameRate`は`InvalidOperationException`を投げ、`Report`は何もしません。写す状態がない間は問い合わせに応答せず、`Position`・`CurrentFrame`・`Playing`・`FrameRate`は`InvalidOperationException`を投げます。相手と組んだホストの`ClientCount`には相手のTimelineのホストも数えます。Clockのホストの相手の有無とTimelineのホストの相手の有無が合わないときは`ArgumentException`です。
+- `TimelineClient.Connect(clock, IEnumerable<IPEndPoint> hosts, options)`を追加。時計のクライアントと同じ数・同じ順序の候補を渡し、時計のクライアントの現在のホストと対になる候補の状態だけを採用します。Timelineの通信形式とクライアントの採用規則は変えていません。instanceの意味は「Timelineの系列」に広がりました。
+- ホストの冗長化の役割、規則、既定値、限界を[docs/protocol.md](docs/protocol.md)と[docs/timeline-protocol.md](docs/timeline-protocol.md)に記載。通信仕様の「範囲と拡張」を、2台までのホストの冗長化を含む書き方に改めました。
+- タイムコードのデモ`samples/LiteClockSync.Timecode`で、ホストに相手のアドレスと`primary`・`secondary`を、クライアントに2つ目のホストを指定できるようにしました。ホストは役割と書き込めるかどうか、クライアントは現在のホストともう一方のホストが応答しているかを表示します。
+- ホストの冗長化のテスト33項目を追加（合計73項目）。ループバックでの結果は同一PCのもので、別PC間の切り替えは確かめていません。
+- READMEで、Clockを本体、TimelineとHeartbeatを必要なときに足す機能として説明し直し、2台構成の使い方と限界を追加しました。
+- コアとTimeline層のバージョンを0.3.0に更新（Timeline層が依存するコアも0.3.0）。
 
 ## 0.2.0 — タイムライン層
 

@@ -185,4 +185,5 @@ await AsyncTest("no server, cancellation, repeated disposal", async () =>
 });
 passed += await TimelineTests.RunAsync();
 passed += await HeartbeatTests.RunAsync();
+passed += await RedundancyTests.RunAsync();
 Console.WriteLine($"All {passed} tests passed.");

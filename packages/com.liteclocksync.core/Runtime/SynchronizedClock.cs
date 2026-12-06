@@ -109,6 +109,21 @@ namespace LiteClockSync
             return anchorHost + elapsed * rate + Math.Min(Math.Max(elapsed, 0), phaseDuration) * phaseRate;
         }
 
+        /// <summary>測定なしで、local の時点で host を読み、速度1で進む時計にする。Ready になり、測定の窓は空になる。</summary>
+        public void Seed(ulong session, double local, double host)
+        {
+            Session = session; samples.Clear(); Drift = 0; PhaseCorrection = 0;
+            anchorLocal = local; anchorHost = host;
+            rate = 1; phaseRate = 0; phaseDuration = 0; lastRead = double.NegativeInfinity;
+            Ready = true;
+        }
+
+        /// <summary>
+        /// 測定の窓だけを捨てる。読み、速度、進行中の位相補正は続く。
+        /// 次に十分な測定が集まった時点で、今の読みから位相補正の経路で寄せる。
+        /// </summary>
+        public void DropWindow() => samples.Clear();
+
         public bool Add(ulong session, double t1, double t2, double t3, double t4)
         {
             if (session == 0 || !Finite(t1) || !Finite(t2) || !Finite(t3) || !Finite(t4) ||

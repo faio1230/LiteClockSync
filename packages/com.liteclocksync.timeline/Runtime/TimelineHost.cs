@@ -160,8 +160,8 @@ namespace LiteClockSync.Timeline
             finally { socket.Dispose(); }
         }
 
-        // コアの LiteClockSyncHost と同じ一時的なエラーの集合。
-        private static bool Transient(SocketException ex) => ex.SocketErrorCode == SocketError.TimedOut ||
+        // コアの LiteClockSyncHost と同じ一時的なエラーの集合。TimelineClient も使う。
+        internal static bool Transient(SocketException ex) => ex.SocketErrorCode == SocketError.TimedOut ||
             ex.SocketErrorCode == SocketError.WouldBlock || ex.SocketErrorCode == SocketError.ConnectionReset ||
             ex.SocketErrorCode == SocketError.ConnectionRefused || ex.SocketErrorCode == SocketError.MessageSize;
 

@@ -12,6 +12,71 @@ internal static class TimelineTests
     static void Test(string name, Action test) { test(); Console.WriteLine("PASS " + name); passed++; }
     static async Task AsyncTest(string name, Func<Task> test) { await test(); Console.WriteLine("PASS " + name); passed++; }
     static IPEndPoint Loopback0 => new IPEndPoint(IPAddress.Loopback, 0);
+    static ClientOptions FastClock() => new ClientOptions
+    { PollInterval = TimeSpan.FromMilliseconds(40), ResponseTimeout = TimeSpan.FromMilliseconds(150), MinimumSamples = 2 };
+    static TimelineClientOptions Poll(int milliseconds) => new TimelineClientOptions { PollInterval = TimeSpan.FromMilliseconds(milliseconds) };
+
+    static async Task Until(Func<bool> condition, int milliseconds = 5000)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition()) { Check(watch.ElapsedMilliseconds < milliseconds, "wait timed out"); await Task.Delay(20); }
+    }
+
+    // 渡した順に破棄し、すべての Completion を最大2秒待つ。null は飛ばす。
+    static async Task CloseAll(params object?[] items)
+    {
+        var completions = new List<Task>();
+        foreach (var item in items)
+        {
+            switch (item)
+            {
+                case TimelineClient c: c.Dispose(); completions.Add(c.Completion); break;
+                case LiteClockSyncClient c: c.Dispose(); completions.Add(c.Completion); break;
+                case TimelineHost h: h.Dispose(); completions.Add(h.Completion); break;
+                case LiteClockSyncHost h: h.Dispose(); completions.Add(h.Completion); break;
+                case FakeTimelineHost f: f.Dispose(); completions.Add(f.Completion); break;
+            }
+        }
+        await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>受けた問い合わせに、テストが決めた状態を返す偽のタイムラインホスト。</summary>
+    sealed class FakeTimelineHost : IDisposable
+    {
+        readonly UdpClient socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        readonly CancellationTokenSource stop = new CancellationTokenSource();
+        readonly object gate = new object();
+        TimelineState? state;
+        bool replying = true;
+
+        public FakeTimelineHost() { Endpoint = (IPEndPoint)socket.Client.LocalEndPoint!; Completion = Task.Run(RunAsync); }
+        public IPEndPoint Endpoint { get; }
+        public Task Completion { get; }
+        public void Reply(TimelineState s) { lock (gate) { state = s; replying = true; } }
+        public void StopReplying() { lock (gate) replying = false; }
+        public void ResumeReplying() { lock (gate) replying = true; }
+
+        async Task RunAsync()
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    var request = await socket.ReceiveAsync(stop.Token);
+                    if (!TimelinePacket.TryDecode(request.Buffer, out var query) || query.Type != TimelinePacket.Query) continue;
+                    TimelineState? s;
+                    lock (gate) s = replying ? state : null;
+                    if (s == null) continue;
+                    await socket.SendAsync(TimelinePacket.NewState(query.Sequence, s.Value).Encode(), request.RemoteEndPoint, stop.Token);
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (SocketException) { }   // 相手が閉じた後の ConnectionReset など
+            }
+        }
+
+        public void Dispose() { stop.Cancel(); socket.Dispose(); }
+    }
 
     public static async Task<int> RunAsync()
     {
@@ -149,6 +214,156 @@ internal static class TimelineTests
                 && rp.Body.Revision == tl.State.Revision && rp.Body.Instance == tl.State.Instance, "reply carries current state");
             try { raw.Receive(ref from); throw new Exception("unexpected second datagram"); }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { }
+        });
+
+        await AsyncTest("timeline client follows host over loopback", async () =>
+        {
+            var clockHost = LiteClockSyncHost.Start(Loopback0);
+            var host = TimelineHost.Start(clockHost, Loopback0, FrameRate.Fps30, 108000);
+            var clockEndpoint = clockHost.LocalEndpoint;
+            var timelineEndpoint = host.LocalEndpoint;
+            var clockClient = LiteClockSyncClient.Connect(clockEndpoint, FastClock());
+            var client = TimelineClient.Connect(clockClient, timelineEndpoint, Poll(50));
+            LiteClockSyncClient? lateClock = null;
+            TimelineClient? late = null;
+            bool restarting = false, sawAcquiringAfterRestart = false;
+            client.StateChanged += (_, s) => { if (restarting && s == TimelineSyncState.Acquiring) sawAcquiringAfterRestart = true; };
+            try
+            {
+                await Until(() => client.TryRead(out _, out var st) && st.State == TimelineSyncState.Locked);
+                Check(client.TryRead(out var pos, out var status) && pos.Frame == 108000 && !pos.Playing && pos.ToString() == "01:00:00:00", "stopped position");
+                Check(status.ClockSessionId == clockHost.SessionId && status.Revision == 1, "status ids");
+                host.Play();
+                await Until(() => client.TryRead(out var p1, out _) && p1.Playing);
+                for (int i = 0; i < 100; i++)
+                {
+                    long before = host.CurrentFrame; Check(client.TryRead(out var p2, out _), "readable"); long after = host.CurrentFrame;
+                    Check(p2.Frame >= before - 1 && p2.Frame <= after + 1, $"frame {p2.Frame} outside [{before - 1}, {after + 1}]");
+                    await Task.Delay(5);
+                }
+
+                // 途中参加
+                lateClock = LiteClockSyncClient.Connect(clockEndpoint, FastClock());
+                late = TimelineClient.Connect(lateClock, timelineEndpoint, Poll(50));
+                await Until(() => late.TryRead(out var p3, out var s3) && s3.State == TimelineSyncState.Locked && p3.Playing);
+                {
+                    long before = host.CurrentFrame; bool ok = late.TryRead(out var p4, out _); long after = host.CurrentFrame;
+                    Check(ok && p4.Frame >= before - 1 && p4.Frame <= after + 1, "late joiner agrees");
+                }
+
+                // ホスト再起動: 両方を破棄し、同じエンドポイントで作り直す
+                restarting = true;
+                host.Dispose(); clockHost.Dispose();
+                await Task.WhenAll(host.Completion, clockHost.Completion).WaitAsync(TimeSpan.FromSeconds(2));
+                clockHost = LiteClockSyncHost.Start(clockEndpoint);
+                host = TimelineHost.Start(clockHost, timelineEndpoint, FrameRate.Fps30, 0);
+                var newClockHost = clockHost;
+                await Until(() => client.TryRead(out var p5, out var s5) && s5.ClockSessionId == newClockHost.SessionId && p5.Frame < 30);
+                Check(sawAcquiringAfterRestart, "client reported Acquiring between sessions");
+            }
+            finally { await CloseAll(late, lateClock, client, clockClient, host, clockHost); }
+        });
+
+        await AsyncTest("timeline client acceptance rules", async () =>
+        {
+            var clockHost = LiteClockSyncHost.Start(Loopback0);
+            var fake = new FakeTimelineHost();
+            var clockClient = LiteClockSyncClient.Connect(clockHost.LocalEndpoint, FastClock());
+            var client = TimelineClient.Connect(clockClient, fake.Endpoint, Poll(40));
+            TimelineChangedEventArgs? lastChange = null;
+            int changes = 0;
+            client.TimelineChanged += (_, e) => { lastChange = e; Interlocked.Increment(ref changes); };
+            try
+            {
+                ulong session = clockHost.SessionId;
+                fake.Reply(new TimelineState(session, 7, 5, false, FrameRate.Fps30, 100, 0));
+                await Until(() => client.TryRead(out var a, out _) && a.Frame == 100);
+                await Until(() => Volatile.Read(ref changes) == 1);
+                Check(lastChange != null && lastChange.IsFirst && lastChange.FrameDelta == 0, "first state");
+                fake.Reply(new TimelineState(session, 7, 4, false, FrameRate.Fps30, 200, 0)); await Task.Delay(150);
+                Check(client.TryRead(out var b, out _) && b.Frame == 100, "older revision ignored");
+                fake.Reply(new TimelineState(session, 7, 6, false, FrameRate.Fps30, 300, 0));
+                await Until(() => client.TryRead(out var c, out _) && c.Frame == 300);
+                await Until(() => Volatile.Read(ref changes) == 2);   // 位置の公開とイベントの間の競合を待つ
+                Check(lastChange != null && lastChange.FrameDelta == 200 && !lastChange.IsFirst, "change event carries the jump");
+                fake.Reply(new TimelineState(session, 8, 1, false, FrameRate.Fps25, 400, 0));
+                await Until(() => client.TryRead(out var d, out _) && d.Frame == 400 && d.Rate.Equals(FrameRate.Fps25));
+                await Until(() => Volatile.Read(ref changes) == 3);
+                Check(lastChange != null && lastChange.IsFirst && lastChange.FrameDelta == 0
+                    && lastChange.PreviousRate.Equals(FrameRate.Fps30) && lastChange.Rate.Equals(FrameRate.Fps25), "new instance is adopted as first");
+                fake.Reply(new TimelineState(session + 1, 9, 99, false, FrameRate.Fps30, 500, 0)); await Task.Delay(150);
+                Check(client.TryRead(out var e, out _) && e.Frame == 400, "state for another clock session ignored");
+                Check(Volatile.Read(ref changes) == 3, "ignored states raise no event");
+            }
+            finally { await CloseAll(client, clockClient, fake, clockHost); }
+        });
+
+        await AsyncTest("timeline client freewheel, limit and recovery", async () =>
+        {
+            var clockHost = LiteClockSyncHost.Start(Loopback0);
+            var fake = new FakeTimelineHost();
+            var clockClient = LiteClockSyncClient.Connect(clockHost.LocalEndpoint, FastClock());
+            var client = TimelineClient.Connect(clockClient, fake.Endpoint, new TimelineClientOptions
+            {
+                PollInterval = TimeSpan.FromMilliseconds(40),
+                FreewheelAfter = TimeSpan.FromMilliseconds(300),
+                FreewheelLimit = TimeSpan.FromMilliseconds(900),
+            });
+            var states = new List<TimelineSyncState>();
+            client.StateChanged += (_, s) => { lock (states) states.Add(s); };
+            try
+            {
+                ulong session = clockHost.SessionId;
+                fake.Reply(new TimelineState(session, 7, 1, true, FrameRate.Fps30, 0, 0));
+                await Until(() => client.Status.State == TimelineSyncState.Locked);
+                fake.StopReplying();
+                await Until(() => client.Status.State == TimelineSyncState.Freewheel);
+                Check(client.TryRead(out var f1, out _), "freewheel still readable"); await Task.Delay(100);
+                Check(client.TryRead(out var f2, out var fs) && f2.Frame > f1.Frame && fs.SecondsSinceHost > 0.3, "freewheel advances");
+                await Until(() => client.Status.State == TimelineSyncState.NoSignal);
+                Check(!client.TryRead(out _, out var ns) && ns.State == TimelineSyncState.NoSignal, "no position after limit");
+                fake.ResumeReplying();
+                await Until(() => client.Status.State == TimelineSyncState.Locked);
+                await Until(() => { lock (states) return states.Count > 0 && states[states.Count - 1] == TimelineSyncState.Locked; });
+                lock (states) Check(states.Contains(TimelineSyncState.Freewheel) && states.Contains(TimelineSyncState.NoSignal), "StateChanged saw both");
+
+                var invalid = new[]
+                {
+                    new TimelineClientOptions { FreewheelAfter = TimeSpan.FromMilliseconds(100) },   // PollInterval 250 ms 以下
+                    new TimelineClientOptions { PollInterval = TimeSpan.FromMilliseconds(5) },
+                    new TimelineClientOptions { PollInterval = TimeSpan.FromMinutes(2), FreewheelAfter = TimeSpan.FromMinutes(3) },
+                    new TimelineClientOptions { FreewheelLimit = TimeSpan.FromSeconds(2) },          // FreewheelAfter 3 s 未満
+                };
+                foreach (var options in invalid)
+                {
+                    try { TimelineClient.Connect(clockClient, fake.Endpoint, options).Dispose(); throw new Exception("accepted invalid options"); }
+                    catch (ArgumentOutOfRangeException) { }
+                }
+            }
+            finally { await CloseAll(client, clockClient, fake, clockHost); }
+        });
+
+        await AsyncTest("timeline client survives clock disposal and throwing handlers", async () =>
+        {
+            var clockHost = LiteClockSyncHost.Start(Loopback0);
+            var host = TimelineHost.Start(clockHost, Loopback0, FrameRate.Fps30);
+            var clockClient = LiteClockSyncClient.Connect(clockHost.LocalEndpoint, FastClock());
+            var client = TimelineClient.Connect(clockClient, host.LocalEndpoint, Poll(40));
+            try
+            {
+                client.TimelineChanged += (_, __) => throw new InvalidOperationException("handler bug");
+                client.StateChanged += (_, __) => throw new InvalidOperationException("handler bug");
+                await Until(() => client.TryRead(out _, out _));
+                host.Play(); await Until(() => client.TryRead(out var g, out _) && g.Playing);
+                host.Stop(); await Until(() => client.TryRead(out var h, out _) && !h.Playing);
+                Check(!client.Completion.IsCompleted, "throwing handlers did not stop the client");
+                clockClient.Dispose(); await clockClient.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+                Check(!client.TryRead(out _, out var afterClock) && afterClock.State == TimelineSyncState.Acquiring, "no position without a clock, no throw");
+                client.Dispose(); client.Dispose(); await client.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+                Check(!client.Completion.IsFaulted && client.Status.State == TimelineSyncState.Closed, "closed cleanly");
+                Check(!client.TryRead(out _, out var closed) && closed.State == TimelineSyncState.Closed, "TryRead after dispose");
+            }
+            finally { await CloseAll(client, clockClient, host, clockHost); }
         });
 
         return passed;

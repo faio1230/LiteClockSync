@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
@@ -37,6 +38,27 @@ namespace LiteClockSync.Timeline
             if (!Advances(hostSeconds)) return AnchorFrame;
             return (double)(AnchorFrame + FramesSinceAnchor(hostSeconds));
         }
+
+        /// <summary>
+        /// 共通時刻 <paramref name="hostSeconds"/> での位置。フレーム番号と端数つきの位置を同じ計算から求めるので、
+        /// 端数つきの位置の小数点以下を切り捨てるとフレーム番号になる。
+        /// </summary>
+        public TimelinePosition ToPosition(double hostSeconds)
+        {
+            if (!Advances(hostSeconds)) return new TimelinePosition(AnchorFrame, AnchorFrame, Rate, Playing);
+            decimal position = AnchorFrame + FramesSinceAnchor(hostSeconds);
+            long frame = Saturate(Math.Floor(position));
+            double exact = (double)position;
+            // double への丸めでフレームの外に出たら、フレームの中へ戻す。
+            if (exact < frame) exact = frame;
+            else if (exact >= frame + 1.0) exact = Below(frame + 1.0);
+            return new TimelinePosition(frame, exact, Rate, Playing);
+        }
+
+        // value より小さい最大の double。
+        static double Below(double value) =>
+            value > 0 ? BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(value) - 1) :
+            value < 0 ? BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(value) + 1) : -double.Epsilon;
 
         bool Advances(double hostSeconds) => Playing && Rate.Denominator > 0 && !double.IsNaN(hostSeconds);
 

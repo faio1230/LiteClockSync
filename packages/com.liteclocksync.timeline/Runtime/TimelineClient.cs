@@ -32,10 +32,13 @@ namespace LiteClockSync.Timeline
     public readonly struct TimelinePosition
     {
         public long Frame { get; }
+        /// <summary>フレームの中の端数を含む位置（フレーム単位）。小数点以下を切り捨てると <see cref="Frame"/>。停止中は <see cref="Frame"/> と同じ。</summary>
+        public double ExactFrame { get; }
         public FrameRate Rate { get; }
         public bool Playing { get; }
 
-        internal TimelinePosition(long frame, FrameRate rate, bool playing) { Frame = frame; Rate = rate; Playing = playing; }
+        internal TimelinePosition(long frame, double exactFrame, FrameRate rate, bool playing)
+        { Frame = frame; ExactFrame = exactFrame; Rate = rate; Playing = playing; }
 
         /// <summary><see cref="Timecode.Format"/> の形式。<c>default(TimelinePosition)</c> では空文字列。</summary>
         public override string ToString() => Rate.Denominator == 0 ? string.Empty : Timecode.Format(Frame, Rate);
@@ -161,7 +164,7 @@ namespace LiteClockSync.Timeline
                     since > freewheelAfter ? TimelineSyncState.Freewheel : TimelineSyncState.Locked;
                 status = new TimelineStatus(state, hasState ? current.ClockSession : 0, hasState ? current.Revision : 0, since);
                 if (state != TimelineSyncState.Locked && state != TimelineSyncState.Freewheel) return false;
-                position = new TimelinePosition(current.FrameAt(hostSeconds), current.Rate, current.Playing);
+                position = current.ToPosition(hostSeconds);
                 return true;
             }
         }

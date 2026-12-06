@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 
 namespace LiteClockSync.Timeline
@@ -28,7 +29,7 @@ namespace LiteClockSync.Timeline
             {
                 int nominal = Nominal(numerator, denominator);
                 if (denominator != 1001 || (nominal != 30 && nominal != 60))
-                    throw new ArgumentOutOfRangeException(nameof(dropFrame), "Drop frame needs 30000/1001 or 60000/1001.");
+                    throw new ArgumentOutOfRangeException(nameof(dropFrame), "Drop frame needs denominator 1001 and a rate that rounds to 30 or 60 fps.");
             }
         }
 

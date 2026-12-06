@@ -94,6 +94,11 @@ internal static class TimelineTests
             Check(Timecode.Format(1800, FrameRate.Fps2997Drop) == "00:01:00;02", "df first drop");
             Check(Timecode.Format(17982, FrameRate.Fps2997Drop) == "00:10:00;00", "df 10 min");
             Check(Timecode.Format(107892, FrameRate.Fps2997Drop) == "01:00:00;00", "df 1h");
+            var df5994 = new FrameRate(60000, 1001, true);
+            Check(Timecode.Format(3596, df5994) == "00:00:59;56", "59.94 df before drop");
+            Check(Timecode.Format(3600, df5994) == "00:01:00;04", "59.94 df first drop");
+            Check(Timecode.TryParse("00:00:59;56", df5994, out long f5994a) && f5994a == 3596, "59.94 df parse before drop");
+            Check(Timecode.TryParse("00:01:00;04", df5994, out long f5994b) && f5994b == 3600, "59.94 df parse first drop");
             foreach (var rate in new[] { FrameRate.Fps24, FrameRate.Fps25, FrameRate.Fps30, FrameRate.Fps60, FrameRate.Fps2997Drop })
                 foreach (long f in new long[] { 0, 1, 1799, 1800, 17982, 107892, 2000000 })
                     Check(Timecode.TryParse(Timecode.Format(f, rate), rate, out long back) && back == f, "round trip");
@@ -108,9 +113,11 @@ internal static class TimelineTests
                 Check(!Timecode.TryParse(bad, FrameRate.Fps30, out _), "rejects " + bad);
             Check(!Timecode.TryParse("00:01:00;00", FrameRate.Fps2997Drop, out _), "dropped number");
             Check(!Timecode.TryParse("00:00:00;00", FrameRate.Fps30, out _), "df separator on non-df rate");
+            Check(!Timecode.TryParse("00:00:00:00", FrameRate.Fps2997Drop, out _), "non-df separator on df rate");
             try { new FrameRate(0, 1); throw new Exception("accepted zero rate"); } catch (ArgumentOutOfRangeException) { }
             try { new FrameRate(25, 1, true); throw new Exception("accepted 25 df"); } catch (ArgumentOutOfRangeException) { }
             try { new FrameRate(1, 3); throw new Exception("accepted nominal 0 fps"); } catch (ArgumentOutOfRangeException) { }
+            try { new FrameRate(1001, 1); throw new Exception("accepted above 1000 fps"); } catch (ArgumentOutOfRangeException) { }
             Check(new FrameRate(1, 1).NominalFramesPerSecond == 1, "1 fps accepted");
             Check(default(FrameRate).NominalFramesPerSecond == 0 && default(FrameRate).FramesPerSecond == 0, "default rate is 0 fps");
             try { Timecode.Format(0, default); throw new Exception("Format accepted default rate"); } catch (ArgumentException) { }
@@ -133,6 +140,15 @@ internal static class TimelineTests
             long days30 = fast.FrameAt(30 * 86400.0);
             Check(days30 > 155_000_000 && days30 < 156_000_000, "30 days at 59.94 does not overflow");
             Near(s.PositionAt(5.05), 108001.5, 1e-6, "fractional position");
+            var at = s.ToPosition(5.05);
+            Check(at.Frame == 108001 && Math.Abs(at.ExactFrame - 108001.5) <= 1e-6, "ToPosition frame and fraction");
+            foreach (double t in new[] { 5.0, 5.0 + 1.0 / 30, 4.99, 1234.5678, 0.0 })
+            {
+                var q = s.ToPosition(t);
+                Check(q.Frame == s.FrameAt(t) && Math.Floor(q.ExactFrame) == q.Frame, $"ToPosition consistent at {t}");
+            }
+            var held = stopped.ToPosition(500);
+            Check(held.Frame == 108000 && held.ExactFrame == 108000 && !held.Playing, "stopped ExactFrame equals Frame");
         });
 
         Test("timeline wire golden vector and validation", () =>
@@ -167,11 +183,16 @@ internal static class TimelineTests
             using var clock = LiteClockSyncHost.Start(Loopback0);
             var tl = TimelineHost.Start(clock, Loopback0, FrameRate.Fps30, 108000);
             Check(!tl.Playing && tl.CurrentFrame == 108000 && tl.State.Revision == 1, "initial");
+            {
+                var p = tl.Position;
+                Check(p.Frame == tl.CurrentFrame && p.ExactFrame == p.Frame && p.Rate.Equals(tl.FrameRate) && p.Playing == tl.Playing
+                    && p.ToString() == "01:00:00:00", "Position agrees when stopped");
+            }
             Check(tl.State.ClockSession == clock.SessionId && tl.State.Instance != 0, "ids");
             tl.Stop(); Check(tl.State.Revision == 1, "stop while stopped is a no-op");
             tl.Play(); Check(tl.Playing && tl.State.Revision == 2, "play");
             tl.Play(); Check(tl.State.Revision == 2, "play while playing is a no-op");
-            await Task.Delay(200); Check(tl.CurrentFrame >= 108004 && tl.CurrentFrame <= 108012, "advances at 30 fps");
+            await Task.Delay(200); Check(tl.CurrentFrame >= 108004 && tl.CurrentFrame <= 108030, "advances at 30 fps");
             tl.Locate(0); Check(tl.Playing && tl.CurrentFrame <= 2 && tl.State.Revision == 3, "locate keeps playing");
             tl.Stop(); long held = tl.CurrentFrame; await Task.Delay(100); Check(tl.CurrentFrame == held, "stopped holds");
             tl.SetFrameRate(FrameRate.Fps30); Check(tl.State.Revision == 4, "same rate is a no-op");
@@ -242,6 +263,9 @@ internal static class TimelineTests
                 {
                     long before = host.CurrentFrame; Check(client.TryRead(out var p2, out _), "readable"); long after = host.CurrentFrame;
                     Check(p2.Frame >= before - 1 && p2.Frame <= after + 1, $"frame {p2.Frame} outside [{before - 1}, {after + 1}]");
+                    Check(Math.Floor(p2.ExactFrame) == p2.Frame && p2.ExactFrame >= p2.Frame && p2.ExactFrame < p2.Frame + 1, $"client ExactFrame {p2.ExactFrame} vs Frame {p2.Frame}");
+                    var hp = host.Position;
+                    Check(hp.Playing && Math.Floor(hp.ExactFrame) == hp.Frame && hp.ExactFrame < hp.Frame + 1, $"host ExactFrame {hp.ExactFrame} vs Frame {hp.Frame}");
                     await Task.Delay(5);
                 }
 

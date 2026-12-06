@@ -124,7 +124,7 @@ bool HandleKeys(TimelineHost timeline, long startFrame)
 // The loop runs once per interval, so redirected output gets one line per pass.
 void Show(string line)
 {
-    if (rewriteLine) Console.Write("\r" + line.PadRight(40));
+    if (rewriteLine) Console.Write("\r" + line.PadRight(48));
     else Console.WriteLine(line);
 }
 

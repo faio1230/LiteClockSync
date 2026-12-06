@@ -82,6 +82,8 @@ namespace LiteClockSync.Timeline
         public bool Playing => State.Playing;
         public FrameRate FrameRate => State.Rate;
         public long CurrentFrame => State.FrameAt(clock.Now);
+        /// <summary>いまの位置。状態と時刻を1回ずつ読むので、フレーム、レート、再生中かどうか、端数つきの位置が食い違わない。</summary>
+        public TimelinePosition Position => State.ToPosition(clock.Now);
 
         internal TimelineState State { get { lock (gate) return state; } }
 

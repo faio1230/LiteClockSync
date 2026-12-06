@@ -1,8 +1,11 @@
 #nullable enable
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Threading;
 
 [assembly: InternalsVisibleTo("LiteClockSync.Tests")]
 
@@ -73,5 +76,91 @@ namespace LiteClockSync.Heartbeat
                 return id;
             }
         }
+    }
+
+    /// <summary>
+    /// Stopwatch の時刻まで、ミリ秒より細かく待つ。残りが2msを超える間はOSの待ち、2ms以下は Yield とスピンで締める。
+    /// Windowsでは高分解能の待機タイマーを使う（<c>Thread.Sleep(1)</c> が約15.6ms刻みになる環境があるため）。
+    /// タイマーはスレッドごとに作り、<see cref="ReleaseCurrentThread"/> で閉じる。作れない環境とWindows以外では <c>Thread.Sleep(1)</c> を使う。
+    /// </summary>
+    internal static class PreciseWait
+    {
+        private const uint CreateWaitableTimerHighResolution = 0x2;
+        private const uint TimerAllAccess = 0x1F0003;
+        private const uint Infinite = 0xFFFFFFFF;
+        private const uint WaitObject0 = 0;
+        // 1回のOSの待ちの上限。stop を確かめる間隔になる。
+        private const int MaxOsWaitMilliseconds = 10;
+
+        private static readonly long SpinThreshold = Stopwatch.Frequency * 2 / 1000;
+        private static readonly bool IsWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+
+        // このスレッドの待機タイマー。0は未作成、TimerUnavailable は作成に失敗した印。
+        [ThreadStatic] private static IntPtr timer;
+        private static readonly IntPtr TimerUnavailable = new IntPtr(-1);
+
+        /// <summary>Stopwatch の時刻 <paramref name="deadlineTicks"/> まで待つ。<paramref name="stop"/> がセットされたら早く戻る。</summary>
+        public static void Until(long deadlineTicks, ManualResetEventSlim stop)
+        {
+            while (!stop.IsSet)
+            {
+                long remaining = deadlineTicks - Stopwatch.GetTimestamp();
+                if (remaining <= 0) return;
+                if (remaining > SpinThreshold)
+                {
+                    long osTicks = Math.Min(remaining - SpinThreshold, Stopwatch.Frequency * MaxOsWaitMilliseconds / 1000);
+                    if (!WaitOnTimer(osTicks)) Thread.Sleep(1);
+                }
+                else if (!Thread.Yield()) Thread.SpinWait(20);
+            }
+        }
+
+        /// <summary>このスレッドの待機タイマーを閉じる。待ちに使ったスレッドが終わる前に呼ぶ。</summary>
+        public static void ReleaseCurrentThread()
+        {
+            IntPtr handle = timer;
+            timer = IntPtr.Zero;
+            if (handle != IntPtr.Zero && handle != TimerUnavailable) CloseHandle(handle);
+        }
+
+        // 高分解能タイマーで Stopwatch の目盛り <paramref name="ticks"/> だけ待つ。タイマーが使えなければ false。
+        private static bool WaitOnTimer(long ticks)
+        {
+            if (!IsWindows) return false;
+            IntPtr handle = timer;
+            if (handle == TimerUnavailable) return false;
+            try
+            {
+                if (handle == IntPtr.Zero)
+                {
+                    handle = CreateWaitableTimerExW(IntPtr.Zero, IntPtr.Zero, CreateWaitableTimerHighResolution, TimerAllAccess);
+                    if (handle == IntPtr.Zero) { timer = TimerUnavailable; return false; }
+                    timer = handle;
+                }
+                // 相対時間は100ナノ秒単位の負の値で渡す。
+                long dueTime = -Math.Max(1, ticks * 10_000_000 / Stopwatch.Frequency);
+                if (!SetWaitableTimer(handle, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false)) return false;
+                return WaitForSingleObject(handle, Infinite) == WaitObject0;
+            }
+            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
+            {
+                timer = TimerUnavailable;
+                return false;
+            }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, IntPtr lpTimerName, uint dwFlags, uint dwDesiredAccess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWaitableTimer(IntPtr hTimer, ref long lpDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, [MarshalAs(UnmanagedType.Bool)] bool fResume);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
     }
 }

@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using LiteClockSync.Heartbeat;
 
 internal static class HeartbeatTests
@@ -6,6 +9,56 @@ internal static class HeartbeatTests
 
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
     static void Test(string name, Action test) { test(); Console.WriteLine("PASS " + name); passed++; }
+    static void Throws<T>(Action action, string message) where T : Exception
+    {
+        try { action(); }
+        catch (T) { return; }
+        throw new Exception(message);
+    }
+
+    // ループバックで受けるUDPソケット。受信待ちは200msで切る。
+    static Socket Receiver()
+    {
+        var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        s.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        s.ReceiveTimeout = 200;
+        return s;
+    }
+
+    // 誰も待ち受けていないループバックのポート。
+    static IPEndPoint DeadEndpoint()
+    {
+        using var s = Receiver();
+        return (IPEndPoint)s.LocalEndPoint!;
+    }
+
+    // 正しい形式のパケットを1つ受ける。期限までに来なければ null。
+    static HeartbeatPacket? ReceiveOne(Socket socket, Stopwatch watch, int deadlineMilliseconds)
+    {
+        var buffer = new byte[64];
+        while (watch.ElapsedMilliseconds < deadlineMilliseconds)
+        {
+            try
+            {
+                int length = socket.Receive(buffer);
+                if (HeartbeatPacket.TryRead(buffer, length, out var packet)) return packet;
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { }
+        }
+        return null;
+    }
+
+    // 条件に合うパケットが来るまで受ける。
+    static HeartbeatPacket Await(Socket socket, Func<HeartbeatPacket, bool> condition, string message, int milliseconds = 1000)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            var packet = ReceiveOne(socket, watch, milliseconds);
+            Check(packet != null, message);
+            if (condition(packet!.Value)) return packet.Value;
+        }
+    }
 
     public static Task<int> RunAsync()
     {
@@ -22,6 +75,81 @@ internal static class HeartbeatTests
             void Zero(int offset, int count, string what) { var bad = (byte[])b.Clone(); Array.Clear(bad, offset, count); Check(!HeartbeatPacket.TryRead(bad, 40, out _), what); }
             Zero(8, 8, "instance 0"); Zero(16, 8, "sequence 0"); Zero(36, 2, "interval 0");
             Check(HeartbeatPacket.NewId() != 0, "id");
+        });
+
+        Test("heartbeat sender options and arguments", () =>
+        {
+            var one = new[] { DeadEndpoint() };
+            foreach (var ms in new[] { 0.5, 2000 })
+                Throws<ArgumentOutOfRangeException>(() => HeartbeatSender.Start(one, new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(ms) }).Dispose(), "interval " + ms);
+            Throws<ArgumentException>(() => HeartbeatSender.Start(Array.Empty<IPEndPoint>()).Dispose(), "empty targets");
+            Throws<ArgumentException>(() => HeartbeatSender.Start(null!).Dispose(), "null targets");
+            Throws<ArgumentException>(() => HeartbeatSender.Start(new[] { new IPEndPoint(IPAddress.Loopback, 1), new IPEndPoint(IPAddress.IPv6Loopback, 1) }).Dispose(), "mixed families");
+            Check(HeartbeatSender.DefaultPort == 45882, "default port");
+        });
+
+        Test("heartbeat sender sends to every target and survives a dead one", () =>
+        {
+            using var a = Receiver();
+            using var b = Receiver();
+            // 落ちている宛先を2つ目に置く。WindowsではICMPの到達不能が返り、その後の送信が ConnectionReset で失敗しうる。
+            var targets = new[] { (IPEndPoint)a.LocalEndPoint!, DeadEndpoint(), (IPEndPoint)b.LocalEndPoint! };
+            var sender = HeartbeatSender.Start(targets, new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(8), Channel = 7 });
+            try
+            {
+                Check(sender.Instance != 0, "instance");
+                // A と B に同じsequenceが届くこと。
+                var watch = Stopwatch.StartNew();
+                var seenA = new HashSet<ulong>();
+                var seenB = new HashSet<ulong>();
+                bool common = false;
+                while (!common)
+                {
+                    var pa = ReceiveOne(a, watch, 1000);
+                    var pb = ReceiveOne(b, watch, 1000);
+                    Check(pa != null && pb != null, "both targets receive within 1s");
+                    foreach (var p in new[] { pa!.Value, pb!.Value })
+                    {
+                        Check(p.Channel == 7, "channel");
+                        Check(p.Instance == sender.Instance, "instance on wire");
+                        Check(p.IntervalMilliseconds == 8, "interval on wire");
+                    }
+                    seenA.Add(pa.Value.Sequence); seenB.Add(pb.Value.Sequence);
+                    common = seenA.Overlaps(seenB);
+                }
+                Check(sender.Counter == 0, "counter starts at 0");
+                sender.Tick(); sender.Tick(); sender.Tick();
+                Check(sender.Counter == 3, "counter property");
+                Await(a, p => p.Counter == 3, "counter 3 reaches A");
+                Await(b, p => p.Counter == 3, "counter 3 reaches B");
+                sender.SetStatus(5);
+                Await(a, p => p.Status == 5, "status 5 reaches A");
+                // 落ちた宛先を挟んでも送り続けていること。
+                long before = sender.PacketsSent;
+                Await(b, p => p.Status == 5, "status 5 reaches B");
+                Await(b, p => true, "B keeps receiving");
+                Check(sender.PacketsSent > before, "packets keep going out");
+            }
+            finally
+            {
+                sender.Dispose();
+                sender.Dispose();
+            }
+            Check(sender.Completion.Wait(2000), "completion finishes");
+            Check(sender.Completion.Status == TaskStatus.RanToCompletion, "completion succeeded");
+        });
+
+        Test("heartbeat sender keeps its interval", () =>
+        {
+            using var a = Receiver();
+            using var sender = HeartbeatSender.Start(new[] { (IPEndPoint)a.LocalEndPoint! }, new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(8) });
+            var watch = Stopwatch.StartNew();
+            var times = new List<long>();
+            while (watch.ElapsedMilliseconds < 2000)
+                if (ReceiveOne(a, watch, 2000) != null) times.Add(Stopwatch.GetTimestamp());
+            Check(times.Count >= 2, "received packets");
+            double meanMs = (times[^1] - times[0]) * 1000.0 / Stopwatch.Frequency / (times.Count - 1);
+            Check(meanMs >= 4 && meanMs <= 16, $"mean interval {meanMs:F2} ms");
         });
 
         return Task.FromResult(passed);

@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Sockets;
+using LiteClockSync;
 using LiteClockSync.Timeline;
 
 internal static class TimelineTests
@@ -7,8 +10,10 @@ internal static class TimelineTests
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
     static void Near(double actual, double expected, double tolerance, string message) => Check(Math.Abs(actual - expected) <= tolerance, $"{message}: expected {expected}, got {actual}");
     static void Test(string name, Action test) { test(); Console.WriteLine("PASS " + name); passed++; }
+    static async Task AsyncTest(string name, Func<Task> test) { await test(); Console.WriteLine("PASS " + name); passed++; }
+    static IPEndPoint Loopback0 => new IPEndPoint(IPAddress.Loopback, 0);
 
-    public static Task<int> RunAsync()
+    public static async Task<int> RunAsync()
     {
         passed = 0;
 
@@ -89,6 +94,63 @@ internal static class TimelineTests
             { var bad = (byte[])q.Clone(); bad[20] = 1; Check(!TimelinePacket.TryDecode(bad, out _), "query with payload"); }
         });
 
-        return Task.FromResult(passed);
+        await AsyncTest("timeline host transport operations", async () =>
+        {
+            using var clock = LiteClockSyncHost.Start(Loopback0);
+            var tl = TimelineHost.Start(clock, Loopback0, FrameRate.Fps30, 108000);
+            Check(!tl.Playing && tl.CurrentFrame == 108000 && tl.State.Revision == 1, "initial");
+            Check(tl.State.ClockSession == clock.SessionId && tl.State.Instance != 0, "ids");
+            tl.Stop(); Check(tl.State.Revision == 1, "stop while stopped is a no-op");
+            tl.Play(); Check(tl.Playing && tl.State.Revision == 2, "play");
+            tl.Play(); Check(tl.State.Revision == 2, "play while playing is a no-op");
+            await Task.Delay(200); Check(tl.CurrentFrame >= 108004 && tl.CurrentFrame <= 108012, "advances at 30 fps");
+            tl.Locate(0); Check(tl.Playing && tl.CurrentFrame <= 2 && tl.State.Revision == 3, "locate keeps playing");
+            tl.Stop(); long held = tl.CurrentFrame; await Task.Delay(100); Check(tl.CurrentFrame == held, "stopped holds");
+            tl.SetFrameRate(FrameRate.Fps30); Check(tl.State.Revision == 4, "same rate is a no-op");
+            tl.SetFrameRate(FrameRate.Fps25); Check(tl.CurrentFrame == held && tl.FrameRate.Equals(FrameRate.Fps25) && tl.State.Revision == 5, "rate change keeps frame");
+            tl.Dispose(); await tl.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+            try { tl.Play(); throw new Exception("usable after dispose"); } catch (ObjectDisposedException) { }
+            Check(clock.Now > 0, "clock host still alive");
+        });
+
+        Test("timeline host report tolerance", () =>
+        {
+            using var clock = LiteClockSyncHost.Start(Loopback0);
+            using var tl = TimelineHost.Start(clock, Loopback0, FrameRate.Fps30);
+            double t0 = clock.Now;
+            tl.Report(true, 1000, t0); ulong rev = tl.State.Revision;
+            var random = new Random(1588);
+            for (int i = 1; i <= 300; i++)   // 10 秒分、±10 ms の揺らぎ（0.3 フレーム）
+                tl.Report(true, 1000 + i, t0 + i / 30.0 + (random.NextDouble() - 0.5) * 0.02);
+            Check(tl.State.Revision == rev, "jittery reports within tolerance do not change state");
+            tl.Report(true, 1000 + 300 + 2, t0 + 10); Check(tl.State.Revision == rev + 1, "two-frame jump is adopted");
+            tl.Report(false, 5000, t0 + 11); Check(!tl.Playing && tl.CurrentFrame == 5000, "stop report");
+            ulong r2 = tl.State.Revision; tl.Report(false, 5000, t0 + 12); Check(tl.State.Revision == r2, "repeated stop report is a no-op");
+            tl.ReportToleranceFrames = 0; tl.Report(true, 0, t0 + 13); ulong r3 = tl.State.Revision;
+            tl.Report(true, 30, t0 + 14.001); Check(tl.State.Revision == r3 + 1, "zero tolerance adopts small offsets");
+            foreach (var bad in new[] { double.NaN, double.PositiveInfinity, -1.0 })
+                try { tl.Report(true, 0, bad); throw new Exception("accepted bad time"); } catch (ArgumentOutOfRangeException) { }
+            try { tl.ReportToleranceFrames = -1; throw new Exception("accepted negative tolerance"); } catch (ArgumentOutOfRangeException) { }
+        });
+
+        await AsyncTest("timeline host answers queries and ignores malformed", async () =>
+        {
+            using var clock = LiteClockSyncHost.Start(Loopback0);
+            using var tl = TimelineHost.Start(clock, Loopback0, FrameRate.Fps30);
+            using var raw = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            raw.Client.ReceiveTimeout = 500;
+            await raw.SendAsync(new byte[500], 500, tl.LocalEndpoint);
+            await raw.SendAsync(TimelinePacket.NewState(1, tl.State).Encode(), 64, tl.LocalEndpoint);   // 状態パケットには答えない
+            var query = TimelinePacket.NewQuery(42).Encode();
+            await raw.SendAsync(query, query.Length, tl.LocalEndpoint);
+            IPEndPoint from = new IPEndPoint(IPAddress.Any, 0);
+            var reply = raw.Receive(ref from);
+            Check(TimelinePacket.TryDecode(reply, out var rp) && rp.Type == TimelinePacket.State && rp.Sequence == 42
+                && rp.Body.Revision == tl.State.Revision && rp.Body.Instance == tl.State.Instance, "reply carries current state");
+            try { raw.Receive(ref from); throw new Exception("unexpected second datagram"); }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { }
+        });
+
+        return passed;
     }
 }

@@ -9,7 +9,7 @@
 
 Lite Clock Sync gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
 
-This is an **experimental 0.2.0 implementation**. It measures round trips with the four-timestamp exchange also used by NTP and PTP. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, is not a simplified version of any of them, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
+This is an **experimental 0.2.0 implementation**. It measures round trips with the four-timestamp exchange also used by NTP and PTP. No GPS, internet connection, or dedicated timing hardware is required.
 
 ## Features and scope
 
@@ -22,11 +22,11 @@ This is an **experimental 0.2.0 implementation**. It measures round trips with t
 - A timeline layer (`LiteClockSync.Timeline`) that distributes play/stop state, position, and frame rate on top of the shared clock so each client can compute the same timecode. The host notifies clients as soon as the state changes.
 - Console examples, a timecode demo, a JSONL measurement tool, and Unity UPM packages.
 
-Playback timeline distribution is provided by `LiteClockSync.Timeline`. Conversion from or to LTC/MTC is outside the scope of this repository.
+Playback timeline distribution is provided by `LiteClockSync.Timeline`. Combined with an application that reads LTC/MTC and converts it, it can also be used to distribute an LTC/MTC playback position to devices on the LAN for synchronized playback.
 
 **Not implemented:** authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization.
 
-This prototype is for trusted, small LANs. It has no internet-facing deployment model. UDP was chosen for a compact implementation; no performance superiority over QUIC is claimed.
+This prototype is for trusted, small LANs. It has no internet-facing deployment model.
 
 ## Quick start
 
@@ -265,4 +265,3 @@ Run tests with **`dotnet run --project tests/LiteClockSync.Tests`**, not `dotnet
 - [Meta SPTP design](https://github.com/meta/time/blob/main/ptp/sptp/README.md)
 - [PTP/NTP timestamp exchange](https://www.ntp.org/reflib/ptp/)
 - [Unity .NET compatibility](https://docs.unity3d.com/6000.0/Documentation/Manual/dotnet-profile-support.html)
-- [QUIC DATAGRAM, RFC 9221](https://www.rfc-editor.org/rfc/rfc9221.html)

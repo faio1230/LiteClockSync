@@ -6,13 +6,13 @@
 
 LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。試作版 v0.2.0。
 
-純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。時刻の交換にはNTPやPTPでも使われている4つのタイムスタンプによる往復測定を使います。IEEE 1588・Meta SPTP・NTPとは通信互換性がなく、それらの簡易版でもありません。
+純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。時刻の交換にはNTPやPTPでも使われている4つのタイムスタンプによる往復測定を使います。
 
-**試作段階です。再生タイムラインの配信は `LiteClockSync.Timeline` で提供します。LTC／MTCとの変換はこのリポジトリの対象外です。** ホスト基準の共通時計と、その上で再生位置を配るタイムライン層を提供します。LTC同期より高精度であるという比較検証は行っていません。
+**試作段階です。** ホスト基準の共通時計と、その上で再生位置を配るタイムライン層（`LiteClockSync.Timeline`）を提供します。LTC／MTCを受け取って変換するアプリと組み合わせれば、LTC／MTCの再生位置をLAN内の機器へ配って同期再生する用途にも使えます。LTC同期より高精度であるという比較検証は行っていません。
 
 ## 主な機能
 
-- 外部の実行時ライブラリに依存しない純C#のコア。Meta SPTPのラッパーではありません。
+- 外部の実行時ライブラリに依存しない純C#のコア。
 - 明示的に指定した1台のホストに、複数のクライアントがそれぞれ同期。
 - 48バイトの要求と48バイトの応答によるUDP時刻交換。
 - 時刻差・周波数差の推定、遅延の大きい測定の除外、段階的な位相補正。
@@ -222,7 +222,7 @@ Package Managerから「共通時計」サンプルをインポートし、`Shar
 
 時計の同期と、画面更新・音声デバイスの同期は別です。同じフレームで表示されることやサンプル単位の音声同期は保証しません。
 
-## LAN / Wi-Fiで測る
+## LANで測る
 
 ```powershell
 dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.168.1.10 120 > probe.jsonl
@@ -250,8 +250,6 @@ dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.16
 
 初版は信頼できるLAN向けです。タイムライン層を含め、認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
 
-UDPを採用し、同じ要求の再送はせず、次の測定を行います。QUICより常に高速・高精度という主張ではありません。QUIC DATAGRAMにも再送しない通信があり、暗号化・認証が必要なら検討対象になります。初版は外部ライブラリを増やさず、時刻交換を小さく保つためUDPを選んでいます。
-
 ## 構成
 
 - `packages/com.liteclocksync.core`: Unity UPMパッケージと共有C#ソース
@@ -278,4 +276,3 @@ CIではWindows・macOS・Linuxでビルド、テスト、パッケージ作成�
 - [Meta SPTP](https://github.com/meta/time/blob/main/ptp/sptp/README.md)
 - [NTP: PTPと4タイムスタンプ](https://www.ntp.org/reflib/ptp/)
 - [Unityの.NET API対応](https://docs.unity3d.com/6000.0/Documentation/Manual/dotnet-profile-support.html)
-- [QUIC DATAGRAM — RFC 9221](https://www.rfc-editor.org/rfc/rfc9221.html)

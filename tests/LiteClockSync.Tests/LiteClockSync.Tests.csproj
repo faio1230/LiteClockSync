@@ -9,5 +9,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/LiteClockSync/LiteClockSync.csproj" />
     <ProjectReference Include="../../src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj" />
+    <ProjectReference Include="../../src/LiteClockSync.Heartbeat/LiteClockSync.Heartbeat.csproj" />
   </ItemGroup>
 </Project>

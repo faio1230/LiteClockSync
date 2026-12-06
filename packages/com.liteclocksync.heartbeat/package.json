@@ -1,0 +1,13 @@
+{
+  "name": "com.liteclocksync.heartbeat",
+  "version": "0.3.0",
+  "displayName": "Lite Clock Sync Heartbeat",
+  "description": "機器が動いているかをLAN内で知らせ合う軽量なHeartbeat層。",
+  "license": "MIT",
+  "author": { "name": "FAIO", "url": "https://github.com/faio1230" },
+  "documentationUrl": "https://github.com/faio1230/LiteClockSync#unity",
+  "changelogUrl": "https://github.com/faio1230/LiteClockSync/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/faio1230/LiteClockSync/blob/main/LICENSE",
+  "unity": "2022.3",
+  "dependencies": {}
+}

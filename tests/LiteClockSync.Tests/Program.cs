@@ -184,4 +184,5 @@ await AsyncTest("no server, cancellation, repeated disposal", async () =>
     catch (ObjectDisposedException) { }
 });
 passed += await TimelineTests.RunAsync();
+passed += await HeartbeatTests.RunAsync();
 Console.WriteLine($"All {passed} tests passed.");

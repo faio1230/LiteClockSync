@@ -1,0 +1,77 @@
+#nullable enable
+using System;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+
+[assembly: InternalsVisibleTo("LiteClockSync.Tests")]
+
+namespace LiteClockSync.Heartbeat
+{
+    /// <summary>Heartbeatの40バイト固定のパケット（先頭 <c>LCSH</c>、バージョン1、ビッグエンディアン）。</summary>
+    internal readonly struct HeartbeatPacket
+    {
+        public const int Size = 40;
+        private const uint Magic = 0x4C435348; // "LCSH"
+        private const byte Version = 1, Type = 1;
+
+        public readonly ushort Channel;
+        public readonly ulong Instance, Sequence, Counter;
+        public readonly uint Status;
+        public readonly ushort IntervalMilliseconds;
+
+        public HeartbeatPacket(ushort channel, ulong instance, ulong sequence, ulong counter, uint status, ushort intervalMilliseconds)
+        {
+            Channel = channel; Instance = instance; Sequence = sequence; Counter = counter;
+            Status = status; IntervalMilliseconds = intervalMilliseconds;
+        }
+
+        /// <summary>先頭40バイトに書き込む。確保はしない。</summary>
+        public void Write(byte[] buffer)
+        {
+            if (buffer.Length < Size) throw new ArgumentException("buffer is shorter than 40 bytes", nameof(buffer));
+            var span = buffer.AsSpan(0, Size);
+            BinaryPrimitives.WriteUInt32BigEndian(span, Magic);
+            span[4] = Version;
+            span[5] = Type;
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(6), Channel);
+            BinaryPrimitives.WriteUInt64BigEndian(span.Slice(8), Instance);
+            BinaryPrimitives.WriteUInt64BigEndian(span.Slice(16), Sequence);
+            BinaryPrimitives.WriteUInt64BigEndian(span.Slice(24), Counter);
+            BinaryPrimitives.WriteUInt32BigEndian(span.Slice(32), Status);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(36), IntervalMilliseconds);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(38), 0);
+        }
+
+        /// <summary>長さがちょうど40、先頭・版・種別・予約が正しく、instance・sequence・intervalが0でないときだけ受け入れる。</summary>
+        public static bool TryRead(byte[] buffer, int length, out HeartbeatPacket packet)
+        {
+            packet = default;
+            if (length != Size || buffer.Length < Size) return false;
+            var span = new ReadOnlySpan<byte>(buffer, 0, Size);
+            if (BinaryPrimitives.ReadUInt32BigEndian(span) != Magic || span[4] != Version || span[5] != Type) return false;
+            if (BinaryPrimitives.ReadUInt16BigEndian(span.Slice(38)) != 0) return false;
+            ulong instance = BinaryPrimitives.ReadUInt64BigEndian(span.Slice(8));
+            ulong sequence = BinaryPrimitives.ReadUInt64BigEndian(span.Slice(16));
+            ushort interval = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(36));
+            if (instance == 0 || sequence == 0 || interval == 0) return false;
+            packet = new HeartbeatPacket(
+                BinaryPrimitives.ReadUInt16BigEndian(span.Slice(6)), instance, sequence,
+                BinaryPrimitives.ReadUInt64BigEndian(span.Slice(24)),
+                BinaryPrimitives.ReadUInt32BigEndian(span.Slice(32)), interval);
+            return true;
+        }
+
+        /// <summary>0でない64ビットの乱数。</summary>
+        public static ulong NewId()
+        {
+            var bytes = new byte[8];
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                ulong id;
+                do { rng.GetBytes(bytes); id = BinaryPrimitives.ReadUInt64BigEndian(bytes); } while (id == 0);
+                return id;
+            }
+        }
+    }
+}

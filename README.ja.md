@@ -244,7 +244,7 @@ dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.16
 dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.168.1.10 1800 45880 run-30min.jsonl
 ```
 
-ログファイルは新規作成し、既存ファイルを上書きしません。2台のクライアントを同じホストへ接続すれば、同じ`SessionId`と共通の経過時間を参照できます。ログの`elapsedSeconds`は各クライアント起動からの時間、`hostSeconds`は共有の時間軸です。OSの日付はログ先頭の参考情報のみで、同期計算には使用しません。
+ログファイルは新規作成し、既存ファイルを上書きしません。2台のクライアントを同じホストへ接続すれば、同じ`SessionId`と共通の経過時間を参照できます。ログの`elapsedSeconds`は各クライアント起動からの時間、`hostSeconds`は共有の時間軸です。各行には、PC間でログを比べるために、時計を読んだ時点のOSのUTC時刻（`utcUnixSeconds`）とその読み取りにかかった時間（`utcReadSpanMs`）も記録します。OSの日付と時刻は参考情報で、同期計算には使用しません。
 
 ホストを一定時間で自動終了させるには、例として`host 192.168.1.10 45880 7200`を指定します（2時間）。
 

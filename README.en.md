@@ -241,6 +241,8 @@ Omit the log-file argument to write JSONL to stdout. Existing files are not over
 
 The probe reports accepted RTT percentiles, acquisition time, holdover time, sample counts, and model corrections. Acquisition time is part of the requested run duration. Rejected-sample counts do not include timeouts or unmatched/malformed replies.
 
+In the log, `elapsedSeconds` is the time since each client started and `hostSeconds` is the shared timeline. Each sample line also records the OS UTC time at the clock read (`utcUnixSeconds`) and how long that read took (`utcReadSpanMs`), for comparing logs between PCs. The OS date and time are reference information only and are not used for synchronization.
+
 **RTT and model corrections are not independently measured clock error.** Asymmetric paths can bias the estimate even when RTT is low. Nanosecond packet fields describe representation, not accuracy. Timestamps are taken in application code, so OS scheduling, network queues, and input/output pipelines affect results.
 
 Two Wi-Fi clients maintained a synchronized state for approximately 27 minutes after an initial firewall-setup delay in a 30-minute trial. This demonstrates behavior in that setup, not a precision guarantee. See the [anonymized results](docs/wifi-30min-results.md) and [validation scope](docs/validation.md).

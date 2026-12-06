@@ -53,7 +53,10 @@ try
         while (watch.Elapsed.TotalSeconds < duration && !cancellation.IsCancellationRequested)
         {
             if (client.Completion.IsCompleted) await client.Completion;
+            // OS UTC around the clock read, for comparing logs between PCs; not used for synchronization.
+            long utcBefore = DateTime.UtcNow.Ticks;
             bool readable = client.Clock.TryRead(out double now, out var s);
+            long utcAfter = DateTime.UtcNow.Ticks;
             double elapsed = watch.Elapsed.TotalSeconds;
             if (previous == SyncState.Synchronized) synchronizedSeconds += elapsed - lastTick;
             if (previous == SyncState.Holdover) holdoverSeconds += elapsed - lastTick;
@@ -77,7 +80,10 @@ try
                 acceptedRttMs = s.SampleCount > 0 ? (double?)(s.RoundTripSeconds * 1000) : null,
                 ageSeconds = double.IsFinite(s.SampleAgeSeconds) ? (double?)s.SampleAgeSeconds : null,
                 driftPpm = s.FrequencyCorrectionPpm, phaseCorrectionMs = s.PhaseCorrectionSeconds * 1000,
-                accepted = s.AcceptedSamples, rejected = s.RejectedSamples });
+                accepted = s.AcceptedSamples, rejected = s.RejectedSamples,
+                // decimal keeps exactly 7 (ticks) and 4 decimals; a double cannot hold 7 decimals of a Unix time.
+                utcUnixSeconds = (utcBefore + (utcAfter - utcBefore) / 2 - DateTime.UnixEpoch.Ticks) * 0.0000001m,
+                utcReadSpanMs = (utcAfter - utcBefore) * 0.0001m });
             if (log != null && elapsed >= nextProgress)
             {
                 Console.WriteLine($"{elapsed / 60:F1}/{duration / 60:F1} min | {s.State} | session={s.SessionId:x16} | RTT={s.RoundTripSeconds * 1000:F2}ms | accepted={s.AcceptedSamples} rejected={s.RejectedSamples}");

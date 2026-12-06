@@ -303,7 +303,7 @@ foreach (HostCandidateStatus host in clock.Hosts)
 
 LCS does not forward operations such as play and stop to the other host. It only reports, through the Clock's `RoleChanged` and the Timeline's `WritableChanged`, that the primary host stopped, that the backup was promoted, and that it can now be written to. The application decides where to send operations from these events (keep operating on the backup host, notify a control application on another computer, and so on).
 
-Drive Timeline operations (`Play`, `Stop`, `Locate`) from the Timeline's `WritableChanged` or `IsWritable`, not from the Clock's `RoleChanged`. Whether the Timeline can be written to changes up to about 10 ms after the Clock's role changes, so calling `Play()` inside a `RoleChanged` handler can throw `InvalidOperationException` because the timeline is not writable yet. A write made at the moment the role changes can also be discarded in favour of the peer's state.
+Drive Timeline operations (`Play`, `Stop`, `Locate`) from the Timeline's `WritableChanged` or `IsWritable`, not from the Clock's `RoleChanged`. Whether the Timeline can be written to changes typically about 10 ms after the Clock's role changes, so calling `Play()` inside a `RoleChanged` handler can throw `InvalidOperationException` because the timeline is not writable yet. A write made at the moment the role changes can also be discarded in favour of the peer's state.
 
 When playback outputs are switched with a switcher (ATEM, vMix, devices controlled over OSC, and so on), LCS likewise only detects and reports. Sending to switchers is not part of this repository; it is done by separate adapters in other repositories.
 

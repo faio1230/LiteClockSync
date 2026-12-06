@@ -1,6 +1,8 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -86,9 +88,10 @@ namespace LiteClockSync.Timeline
         private const int TickMilliseconds = 20;
 
         private readonly LiteClockSyncClient clock;
-        private readonly UdpClient socket;
+        // 候補ごとの接続済みのソケット。Clockのクライアントの候補と同じ順。
+        private readonly UdpClient[] sockets;
         // UdpClient.Dispose は Client を null にするので、通信スレッドはこちらを使う。破棄後は ObjectDisposedException になる。
-        private readonly Socket raw;
+        private readonly Socket[] raws;
         private readonly double pollInterval, freewheelAfter, freewheelLimit;
         private readonly ManualResetEventSlim stop = new ManualResetEventSlim();
         private readonly object lifecycle = new object();
@@ -107,16 +110,29 @@ namespace LiteClockSync.Timeline
         public event EventHandler<TimelineChangedEventArgs>? TimelineChanged;
         public event EventHandler<TimelineSyncState>? StateChanged;
 
-        private TimelineClient(LiteClockSyncClient clock, IPEndPoint host, TimelineClientOptions options)
+        private TimelineClient(LiteClockSyncClient clock, IPEndPoint[] hosts, TimelineClientOptions options)
         {
             this.clock = clock;
             pollInterval = options.PollInterval.TotalSeconds;
             freewheelAfter = options.FreewheelAfter.TotalSeconds;
             freewheelLimit = options.FreewheelLimit?.TotalSeconds ?? double.PositiveInfinity;
-            socket = new UdpClient(host.AddressFamily);
-            raw = socket.Client;
-            try { socket.Connect(host); }
-            catch { socket.Dispose(); stop.Dispose(); throw; }
+            sockets = new UdpClient[hosts.Length];
+            raws = new Socket[hosts.Length];
+            try
+            {
+                for (int i = 0; i < hosts.Length; i++)
+                {
+                    sockets[i] = new UdpClient(hosts[i].AddressFamily);
+                    raws[i] = sockets[i].Client;
+                    sockets[i].Connect(hosts[i]);
+                }
+            }
+            catch
+            {
+                foreach (var s in sockets) s?.Dispose();
+                stop.Dispose();
+                throw;
+            }
             Completion = Task.Factory.StartNew(Run, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
@@ -127,7 +143,30 @@ namespace LiteClockSync.Timeline
             if (host == null) throw new ArgumentNullException(nameof(host));
             options = options ?? new TimelineClientOptions();
             options.Validate();
-            return new TimelineClient(clock, host, options);
+            return new TimelineClient(clock, new[] { host }, options);
+        }
+
+        /// <summary>
+        /// <paramref name="clock"/> の候補（<see cref="LiteClockSyncClient.Hosts"/>）と同じ順で、それぞれと対になる <see cref="TimelineHost"/> を渡して接続する。
+        /// 全候補に問い合わせ続けるが、採用するのは受けた時点の <see cref="LiteClockSyncClient.CurrentHostIndex"/> と同じ番号の候補の状態だけ。
+        /// 候補の数が <paramref name="clock"/> と違う、空、null の要素、アドレスファミリーの混在は <see cref="ArgumentException"/>。
+        /// </summary>
+        public static TimelineClient Connect(LiteClockSyncClient clock, IEnumerable<IPEndPoint> hosts, TimelineClientOptions? options = null)
+        {
+            if (clock == null) throw new ArgumentNullException(nameof(clock));
+            if (hosts == null) throw new ArgumentNullException(nameof(hosts));
+            var list = hosts.ToArray();
+            if (list.Length == 0) throw new ArgumentException("At least one host is required.", nameof(hosts));
+            for (int i = 0; i < list.Length; i++)
+            {
+                if (list[i] == null) throw new ArgumentException("A host is null.", nameof(hosts));
+                if (list[i].AddressFamily != list[0].AddressFamily) throw new ArgumentException("Hosts must share one address family.", nameof(hosts));
+            }
+            if (list.Length != clock.Hosts.Count)
+                throw new ArgumentException("Pass one timeline host for each host candidate of the clock, in the same order.", nameof(hosts));
+            options = options ?? new TimelineClientOptions();
+            options.Validate();
+            return new TimelineClient(clock, list, options);
         }
 
         public TimelineStatus Status
@@ -146,7 +185,8 @@ namespace LiteClockSync.Timeline
             lock (lifecycle)
             {
                 if (disposed) return;
-                disposed = true; closed = true; stop.Set(); socket.Dispose();
+                disposed = true; closed = true; stop.Set();
+                foreach (var s in sockets) s.Dispose();
             }
         }
 
@@ -173,30 +213,14 @@ namespace LiteClockSync.Timeline
         {
             var reported = TimelineSyncState.Acquiring;
             var buffer = new byte[TimelinePacket.Size + 1];
+            var readable = new List<Socket>(raws.Length);
             try
             {
                 double nextPoll = 0;
                 while (!stop.IsSet)
                 {
-                    try
-                    {
-                        double now = LocalSeconds();
-                        if (now >= nextPoll)
-                        {
-                            byte[] query = TimelinePacket.NewQuery(unchecked(++sequence)).Encode();
-                            nextPoll = now + pollInterval;
-                            raw.Send(query);
-                        }
-                        int waitMicroseconds = (int)Math.Ceiling(Math.Min(TickMilliseconds / 1000.0, Math.Max(0, nextPoll - LocalSeconds())) * 1e6);
-                        if (raw.Poll(waitMicroseconds, SelectMode.SelectRead))
-                        {
-                            // 64バイトより長いデータグラムは MessageSize（一時的なエラー）か長さ違いで捨てる。
-                            int length = raw.Receive(buffer);
-                            if (length == TimelinePacket.Size) Receive(buffer.AsSpan(0, length).ToArray());
-                        }
-                    }
-                    catch (SocketException ex) when (TimelineHost.Transient(ex) || ex.SocketErrorCode == SocketError.NetworkUnreachable ||
-                        ex.SocketErrorCode == SocketError.HostUnreachable) { }
+                    if (raws.Length == 1) PollOne(ref nextPoll, buffer);
+                    else PollMany(ref nextPoll, buffer, readable);
                     reported = ReportState(reported);
                 }
             }
@@ -206,15 +230,81 @@ namespace LiteClockSync.Timeline
             {
                 lock (lifecycle)
                 {
-                    disposed = true; closed = true; socket.Dispose(); stop.Dispose();
+                    disposed = true; closed = true;
+                    foreach (var s in sockets) s.Dispose();
+                    stop.Dispose();
                 }
                 ReportState(reported);
             }
         }
 
-        // 採用規則に従って状態パケットを処理する。採用したら TimelineChanged を発生させる。
-        private void Receive(byte[] bytes)
+        // 候補が1つのとき。複数の候補に対応する前と同じ動き。
+        private void PollOne(ref double nextPoll, byte[] buffer)
         {
+            var raw = raws[0];
+            try
+            {
+                double now = LocalSeconds();
+                if (now >= nextPoll)
+                {
+                    byte[] query = TimelinePacket.NewQuery(unchecked(++sequence)).Encode();
+                    nextPoll = now + pollInterval;
+                    raw.Send(query);
+                }
+                int waitMicroseconds = WaitMicroseconds(nextPoll);
+                if (raw.Poll(waitMicroseconds, SelectMode.SelectRead))
+                {
+                    // 64バイトより長いデータグラムは MessageSize（一時的なエラー）か長さ違いで捨てる。
+                    int length = raw.Receive(buffer);
+                    if (length == TimelinePacket.Size) Receive(buffer.AsSpan(0, length).ToArray(), 0);
+                }
+            }
+            catch (SocketException ex) when (TimelineHost.Transient(ex) || ex.SocketErrorCode == SocketError.NetworkUnreachable ||
+                ex.SocketErrorCode == SocketError.HostUnreachable) { }
+        }
+
+        // 候補が2つ以上のとき。全候補に PollInterval ごとに問い合わせ、届いたものをすべて受ける。
+        // ある候補のソケットの失敗（Windows では、応答のないポートへの送信の後の ConnectionReset など）は
+        // その候補の失敗として捨て、ほかの候補の送受信を止めない。
+        private void PollMany(ref double nextPoll, byte[] buffer, List<Socket> readable)
+        {
+            double now = LocalSeconds();
+            if (now >= nextPoll)
+            {
+                byte[] query = TimelinePacket.NewQuery(unchecked(++sequence)).Encode();
+                nextPoll = now + pollInterval;
+                foreach (var raw in raws)
+                {
+                    try { raw.Send(query); }
+                    catch (SocketException) when (!stop.IsSet) { }
+                }
+            }
+            readable.Clear();
+            readable.AddRange(raws);
+            // Select 自体が失敗し続けても回り続けないよう、1刻みだけ待つ。
+            try { Socket.Select(readable, null, null, WaitMicroseconds(nextPoll)); }
+            catch (SocketException) when (!stop.IsSet) { readable.Clear(); stop.Wait(TickMilliseconds); }
+            foreach (var raw in readable)
+            {
+                try
+                {
+                    int length = raw.Receive(buffer);
+                    if (length == TimelinePacket.Size) Receive(buffer.AsSpan(0, length).ToArray(), Array.IndexOf(raws, raw));
+                }
+                catch (SocketException) when (!stop.IsSet) { }
+            }
+        }
+
+        // 次の問い合わせまでの待ち。TickMilliseconds を超えない。
+        private static int WaitMicroseconds(double nextPoll) =>
+            (int)Math.Ceiling(Math.Min(TickMilliseconds / 1000.0, Math.Max(0, nextPoll - LocalSeconds())) * 1e6);
+
+        // 採用規則に従って状態パケットを処理する。採用したら TimelineChanged を発生させる。
+        // 候補が2つ以上なら、受けた時点で Clock のクライアントの現在のホストと対になる候補の状態だけを使う。
+        // ほかの候補の状態は捨て、最後に受けた時刻も更新しない。
+        private void Receive(byte[] bytes, int candidate)
+        {
+            if (raws.Length > 1 && candidate != clock.CurrentHostIndex) return;
             if (!TimelinePacket.TryDecode(bytes, out var packet) || packet.Type != TimelinePacket.State) return;
             var incoming = packet.Body;
             ulong clockSession = clock.Clock.Status.SessionId;

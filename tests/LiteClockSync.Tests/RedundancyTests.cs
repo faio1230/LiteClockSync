@@ -188,6 +188,45 @@ internal static class RedundancyTests
         }
     }
 
+    static TimelineClientOptions Poll(int milliseconds) => new TimelineClientOptions { PollInterval = TimeSpan.FromMilliseconds(milliseconds) };
+
+    // 主と予備のClockとTimeline、候補2つのClockとTimelineのクライアント。
+    // Ports は 0: 主のClock、1: 予備のClock、2: 主のTimeline、3: 予備のTimeline。
+    sealed class TimelinePair : IDisposable
+    {
+        public IPEndPoint[] Ports = FreeEndpoints(4);
+        public LiteClockSyncHost? PrimaryClock, StandbyClock;
+        public TimelineHost? PrimaryTimeline, StandbyTimeline;
+        public LiteClockSyncClient? ClockClient;
+        public TimelineClient? Client;
+
+        public void Dispose()
+        {
+            Client?.Dispose(); ClockClient?.Dispose();
+            StandbyTimeline?.Dispose(); PrimaryTimeline?.Dispose();
+            StandbyClock?.Dispose(); PrimaryClock?.Dispose();
+        }
+    }
+
+    static async Task<TimelinePair> Pair()
+    {
+        var pair = new TimelinePair();
+        var ports = pair.Ports;
+        try
+        {
+            pair.PrimaryClock = LiteClockSyncHost.Start(ports[0], FastHost(ports[1], false));
+            await WaitReady(pair.PrimaryClock);
+            pair.PrimaryTimeline = TimelineHost.Start(pair.PrimaryClock, ports[2], ports[3], FrameRate.Fps30);
+            pair.StandbyClock = LiteClockSyncHost.Start(ports[1], FastHost(ports[0], true));
+            await WaitReady(pair.StandbyClock);
+            pair.StandbyTimeline = TimelineHost.Start(pair.StandbyClock, ports[3], ports[2], FrameRate.Fps30);
+            pair.ClockClient = LiteClockSyncClient.Connect(new[] { ports[0], ports[1] }, FastFailover());
+            pair.Client = TimelineClient.Connect(pair.ClockClient, new[] { ports[2], ports[3] }, Poll(40));
+            return pair;
+        }
+        catch { pair.Dispose(); throw; }
+    }
+
     public static async Task<int> RunAsync()
     {
         passed = 0;
@@ -973,6 +1012,161 @@ internal static class RedundancyTests
                 Throws<ArgumentException>(() => TimelineHost.Start(alone, any, FreeEndpoints(1)[0], FrameRate.Fps30).Dispose(), "peer for a clock without a peer");
             using (var paired = LiteClockSyncHost.Start(any, FastHost(FreeEndpoints(1)[0], false)))
                 Throws<ArgumentException>(() => TimelineHost.Start(paired, any, FrameRate.Fps30).Dispose(), "no peer for a clock with a peer");
+            await Task.CompletedTask;
+        });
+
+        // 次の3項目で共有する主と予備。
+        TimelinePair? shared = null;
+        try
+        {
+            await AsyncTest("timeline client keeps its position within a frame when the primary stops", async () =>
+            {
+                var pair = shared = await Pair();
+                var p = pair.PrimaryTimeline!; var s = pair.StandbyTimeline!;
+                var clock = pair.ClockClient!; var c = pair.Client!;
+                p.Locate(1000);
+                p.Play();
+                await Until(() => c.Status.State == TimelineSyncState.Locked && c.TryRead(out var position, out _) && position.Playing, 5000);
+                // 予備が最新の状態を写し、Clockのクライアントが予備の応答を受けているのを待つ。
+                await Until(() => s.TryRead(out var position) && position.Playing && s.State.Revision == p.State.Revision, 3000);
+                await Until(() => clock.Hosts[1].Responding, 2000);
+                Check(clock.CurrentHostIndex == 0, "current is the primary");
+
+                int firsts = 0;
+                c.TimelineChanged += (_, e) => { if (e.IsFirst) Interlocked.Increment(ref firsts); };
+                var points = new List<(double frame, double clock, double watch)>();
+                string? notRead = null;
+                var reader = Task.Run(() =>
+                {
+                    var watch = Stopwatch.StartNew();
+                    while (watch.Elapsed.TotalSeconds < 2)
+                    {
+                        // 読みの前後の Stopwatch が1ms以上離れたら（スレッドが止められたら）その点は捨てる。
+                        double a = watch.Elapsed.TotalSeconds;
+                        bool ok = c.TryRead(out var position, out var status);
+                        double now = clock.Clock.Now;
+                        double b = watch.Elapsed.TotalSeconds;
+                        if (!ok) notRead ??= $"TryRead false ({status.State}) at {b}";
+                        else if (b - a < 0.001) points.Add((position.ExactFrame, now, (a + b) / 2));
+                        Thread.Sleep(10);
+                    }
+                });
+                await Task.Delay(100);
+                p.Dispose(); pair.PrimaryClock!.Dispose();
+                await reader;
+
+                Check(notRead == null, notRead ?? "");
+                Check(points.Count > 50, $"{points.Count} points");
+                double worstFrame = 0, worstClock = 0;
+                for (int i = 0; i < points.Count; i++)
+                {
+                    double expected = points[0].frame + (points[i].watch - points[0].watch) * 30;
+                    worstFrame = Math.Max(worstFrame, Math.Abs(points[i].frame - expected));
+                    if (i == 0) continue;
+                    Check(points[i].frame >= points[i - 1].frame, $"position went back by {points[i - 1].frame - points[i].frame} frames");
+                    double dc = points[i].clock - points[i - 1].clock, dw = points[i].watch - points[i - 1].watch;
+                    worstClock = Math.Max(worstClock, Math.Abs(dc - dw));
+                }
+                Console.WriteLine($"  timeline failover: largest deviation {worstFrame:F3} frames, largest clock step {worstClock * 1000:F3} ms");
+                Check(worstFrame < 1, $"position deviated by {worstFrame} frames");
+                await Until(() => clock.CurrentHostIndex == 1, 3000);
+                await Until(() => c.Status.State == TimelineSyncState.Locked, 1000);
+                Check(Volatile.Read(ref firsts) == 0, $"{firsts} TimelineChanged with IsFirst");
+            });
+
+            await AsyncTest("a promoted standby accepts operations and the client adopts them", async () =>
+            {
+                Check(shared?.Client != null, "setup");
+                var s = shared!.StandbyTimeline!; var c = shared.Client!;
+                await Until(() => s.IsWritable, 3000);
+                s.Locate(5000);
+                await Until(() => c.TryRead(out var position, out var status) && position.Frame >= 5000 && position.Frame < 5060 &&
+                    status.Revision > 1_000_000, 1000);
+            });
+
+            await AsyncTest("a restarted primary mirrors the standby and the client never jumps to the start frame", async () =>
+            {
+                Check(shared?.Client != null, "setup");
+                var pair = shared!;
+                var ports = pair.Ports;
+                var s = pair.StandbyTimeline!; var c = pair.Client!; var clock = pair.ClockClient!;
+                int reading = 1;
+                string? problem = null;
+                var reader = Task.Run(() =>
+                {
+                    while (Volatile.Read(ref reading) == 1)
+                    {
+                        if (c.TryRead(out var position, out _) && position.Frame < 4000) problem ??= $"position {position.Frame}";
+                        if (clock.CurrentHostIndex != 1) problem ??= "clock client moved back to the primary";
+                        Thread.Sleep(10);
+                    }
+                });
+                try
+                {
+                    pair.PrimaryClock = LiteClockSyncHost.Start(ports[0], FastHost(ports[1], false));
+                    await WaitReady(pair.PrimaryClock);
+                    var p = pair.PrimaryTimeline = TimelineHost.Start(pair.PrimaryClock, ports[2], ports[3], FrameRate.Fps30, 0);
+                    await Until(() => p.TryRead(out _), 3000);
+                    Check(!p.IsWritable, "restarted primary is not writable");
+                    Check(p.State.Instance == s.State.Instance && p.State.Revision == s.State.Revision,
+                        $"primary revision {p.State.Revision}, standby {s.State.Revision}");
+                    await Task.Delay(300);
+                }
+                finally
+                {
+                    Volatile.Write(ref reading, 0);
+                    await reader;
+                }
+                Check(problem == null, problem ?? "");
+            });
+        }
+        finally { shared?.Dispose(); }
+
+        await AsyncTest("timeline client ignores states from the candidate that is not current", async () =>
+        {
+            // 0: 0番のClock、1: 1番のClock、2: 0番のTimeline、3: 1番のTimeline。相手なしの別々のセッション。
+            var ports = FreeEndpoints(4);
+            using var clock0 = LiteClockSyncHost.Start(ports[0]);
+            using var clock1 = LiteClockSyncHost.Start(ports[1]);
+            using var timeline1 = TimelineHost.Start(clock1, ports[3], FrameRate.Fps30, 9000);
+            TimelineHost? timeline0 = null;
+            var clockClient = LiteClockSyncClient.Connect(new[] { ports[0], ports[1] }, FastFailover());
+            var client = TimelineClient.Connect(clockClient, new[] { ports[2], ports[3] }, Poll(40));
+            try
+            {
+                await WaitSync(clockClient);
+                await Until(() => clockClient.Hosts[1].Responding, 2000);
+                // 0番のTimelineがまだない間は、1番の状態を採用しない。
+                await Task.Delay(300);
+                Check(client.Status.State == TimelineSyncState.Acquiring && client.Status.Revision == 0, $"adopted {client.Status.ClockSessionId}");
+                timeline0 = TimelineHost.Start(clock0, ports[2], FrameRate.Fps30, 100);
+                await Until(() => client.Status.State == TimelineSyncState.Locked, 2000);
+                for (int i = 0; i < 5; i++)
+                {
+                    timeline1.Locate(9000 + i);
+                    await Task.Delay(60);
+                    Check(client.TryRead(out var position, out var status) && position.Frame == 100 && status.ClockSessionId == clock0.SessionId,
+                        $"position {position.Frame}, session {status.ClockSessionId}");
+                }
+                Check(clockClient.CurrentHostIndex == 0, "current is 0");
+            }
+            finally
+            {
+                client.Dispose(); clockClient.Dispose();
+                timeline0?.Dispose();
+            }
+        });
+
+        await AsyncTest("timeline client rejects a candidate list that does not match the clock", async () =>
+        {
+            var a = new IPEndPoint(IPAddress.Loopback, 9); var b = new IPEndPoint(IPAddress.Loopback, 10);
+            using var two = LiteClockSyncClient.Connect(new[] { a, b }, FastFailover());
+            using var one = LiteClockSyncClient.Connect(new[] { a }, FastFailover());
+            Throws<ArgumentException>(() => TimelineClient.Connect(two, new[] { a }).Dispose(), "one candidate for two clock candidates");
+            Throws<ArgumentException>(() => TimelineClient.Connect(one, new[] { a, b }).Dispose(), "two candidates for one clock candidate");
+            Throws<ArgumentException>(() => TimelineClient.Connect(two, Array.Empty<IPEndPoint>()).Dispose(), "empty");
+            Throws<ArgumentException>(() => TimelineClient.Connect(two, new IPEndPoint[] { a, null! }).Dispose(), "null element");
+            Throws<ArgumentException>(() => TimelineClient.Connect(two, new[] { a, new IPEndPoint(IPAddress.IPv6Loopback, 10) }).Dispose(), "mixed families");
             await Task.CompletedTask;
         });
 

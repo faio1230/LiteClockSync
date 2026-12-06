@@ -36,6 +36,11 @@ internal static class TimelineTests
             Check(!Timecode.TryParse("00:00:00;00", FrameRate.Fps30, out _), "df separator on non-df rate");
             try { new FrameRate(0, 1); throw new Exception("accepted zero rate"); } catch (ArgumentOutOfRangeException) { }
             try { new FrameRate(25, 1, true); throw new Exception("accepted 25 df"); } catch (ArgumentOutOfRangeException) { }
+            try { new FrameRate(1, 3); throw new Exception("accepted nominal 0 fps"); } catch (ArgumentOutOfRangeException) { }
+            Check(new FrameRate(1, 1).NominalFramesPerSecond == 1, "1 fps accepted");
+            Check(default(FrameRate).NominalFramesPerSecond == 0 && default(FrameRate).FramesPerSecond == 0, "default rate is 0 fps");
+            try { Timecode.Format(0, default); throw new Exception("Format accepted default rate"); } catch (ArgumentException) { }
+            try { Timecode.TryParse("00:00:00:00", default, out _); throw new Exception("TryParse accepted default rate"); } catch (ArgumentException) { }
         });
 
         return Task.FromResult(passed);

@@ -20,6 +20,7 @@ namespace LiteClockSync.Timeline
             if (numerator < 1) throw new ArgumentOutOfRangeException(nameof(numerator));
             if (denominator < 1) throw new ArgumentOutOfRangeException(nameof(denominator));
             if (numerator > 1000L * denominator) throw new ArgumentOutOfRangeException(nameof(numerator), "Frame rate above 1000 fps.");
+            if (Nominal(numerator, denominator) < 1) throw new ArgumentOutOfRangeException(nameof(numerator), "Frame rate rounds to below 1 fps.");
             Numerator = numerator;
             Denominator = denominator;
             DropFrame = dropFrame;
@@ -31,12 +32,13 @@ namespace LiteClockSync.Timeline
             }
         }
 
-        public double FramesPerSecond => Numerator / (double)Denominator;
+        /// <summary>毎秒フレーム数。<c>default(FrameRate)</c> では0。</summary>
+        public double FramesPerSecond => Denominator == 0 ? 0 : Numerator / (double)Denominator;
 
-        /// <summary>四捨五入した毎秒フレーム数。29.97なら30。</summary>
+        /// <summary>四捨五入した毎秒フレーム数。29.97なら30。<c>default(FrameRate)</c> では0。</summary>
         public int NominalFramesPerSecond => Nominal(Numerator, Denominator);
 
-        static int Nominal(int numerator, int denominator) => (int)Math.Round(numerator / (double)denominator, MidpointRounding.AwayFromZero);
+        static int Nominal(int numerator, int denominator) => denominator == 0 ? 0 : (int)Math.Round(numerator / (double)denominator, MidpointRounding.AwayFromZero);
 
         public bool Equals(FrameRate other) => Numerator == other.Numerator && Denominator == other.Denominator && DropFrame == other.DropFrame;
         public override bool Equals(object? obj) => obj is FrameRate other && Equals(other);
@@ -51,7 +53,7 @@ namespace LiteClockSync.Timeline
     {
         public static string Format(long frame, FrameRate rate)
         {
-            int nominal = rate.NominalFramesPerSecond;
+            int nominal = ValidNominal(rate);
             int drop = rate.DropFrame ? nominal / 15 : 0;
             long perMinute = nominal * 60L - drop;
             long perTenMinutes = nominal * 600L - 9 * drop;
@@ -75,14 +77,15 @@ namespace LiteClockSync.Timeline
             return $"{hh:00}:{mm:00}:{ss:00}{(rate.DropFrame ? ';' : ':')}{ff:00}";
         }
 
+        /// <summary>文字列をフレーム番号に変換する。書式が正しくなければ false を返す。<c>default(FrameRate)</c> を渡すと <see cref="ArgumentException"/>。</summary>
         public static bool TryParse(string? text, FrameRate rate, out long frame)
         {
+            int nominal = ValidNominal(rate);
             frame = 0;
             if (text == null || text.Length != 11) return false;
             char separator = rate.DropFrame ? ';' : ':';
             if (text[2] != ':' || text[5] != ':' || text[8] != separator) return false;
             if (!TwoDigits(text, 0, out int hh) || !TwoDigits(text, 3, out int mm) || !TwoDigits(text, 6, out int ss) || !TwoDigits(text, 9, out int ff)) return false;
-            int nominal = rate.NominalFramesPerSecond;
             if (hh > 23 || mm > 59 || ss > 59 || ff >= nominal) return false;
 
             int drop = rate.DropFrame ? nominal / 15 : 0;
@@ -91,6 +94,14 @@ namespace LiteClockSync.Timeline
             long totalMinutes = hh * 60L + mm;
             frame = nominal * (totalMinutes * 60 + ss) + ff - drop * (totalMinutes - totalMinutes / 10);
             return true;
+        }
+
+        /// <summary>未初期化のフレームレート（分母0や毎秒1フレーム未満）を拒む。</summary>
+        static int ValidNominal(FrameRate rate)
+        {
+            int nominal = rate.NominalFramesPerSecond;
+            if (rate.Denominator == 0 || nominal < 1) throw new ArgumentException("Frame rate is not initialized.", nameof(rate));
+            return nominal;
         }
 
         static bool TwoDigits(string text, int index, out int value)

@@ -43,8 +43,12 @@ namespace LiteClockSync.Heartbeat
         // Windowsで、送った先からICMPの到達不能が返っても、後の送信を ConnectionReset で失敗させない設定（SIO_UDP_CONNRESET）。
         private const int SioUdpConnReset = unchecked((int)0x9800000C);
 
-        // 作成に失敗した要素は null のまま。
+        private readonly IPEndPoint[] targets;
+        // 宛先ごとの接続済みソケット。null は未接続で、reconnectAt（Stopwatch の時刻）を過ぎたら送信スレッドが接続し直す。
         private readonly Socket?[] sockets;
+        private readonly long[] reconnectAt;
+        private static readonly long ReconnectDelay = Stopwatch.Frequency;
+        private int connectAttempts;
         private readonly ushort channel;
         private readonly ushort intervalMilliseconds;
         private readonly long intervalTicks;
@@ -72,16 +76,14 @@ namespace LiteClockSync.Heartbeat
             intervalTicks = Math.Max(1, (long)Math.Round(options.Interval.Ticks * (double)Stopwatch.Frequency / TimeSpan.TicksPerSecond));
             Instance = HeartbeatPacket.NewId();
             // 宛先ごとに接続済みのソケットを持つ。SendTo(EndPoint) は送るたびに確保するが、接続済みの Send は確保しない。
+            // 経路がなく接続できない宛先は未接続のまま始め、送信スレッドが1秒に1回まで接続し直す。
+            this.targets = targets;
             sockets = new Socket[targets.Length];
+            reconnectAt = new long[targets.Length];
             try
             {
-                for (int i = 0; i < targets.Length; i++)
-                {
-                    var socket = new Socket(targets[i].AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                    sockets[i] = socket;
-                    IgnoreConnectionReset(socket);
-                    socket.Connect(targets[i]);
-                }
+                long now = Stopwatch.GetTimestamp();
+                for (int i = 0; i < targets.Length; i++) TryConnect(i, now);
                 var thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "LiteClockSync Heartbeat sender" };
                 thread.Start();
             }
@@ -155,18 +157,63 @@ namespace LiteClockSync.Heartbeat
             }
         }
 
-        // 1周期分の送信。buffer の先頭40バイトを全宛先へ送る。確保はしない（テストが確かめる）。
-        // 1つの宛先への失敗（落ちた宛先の ConnectionReset、HostUnreachable など）は捨て、次の宛先へ進む。
+        /// <summary>接続を試みた回数（テスト用）。</summary>
+        internal int ConnectAttempts => Volatile.Read(ref connectAttempts);
+
+        // 1周期分の送信。buffer の先頭40バイトを全宛先へ送る。接続済みの宛先への送信は確保しない（テストが確かめる）。
+        // 1つの宛先への失敗（落ちた宛先の ConnectionReset、HostUnreachable など）は捨てて次の宛先へ進み、
+        // その宛先は経路やアドレスの変化から戻れるよう、1秒後に新しいソケットで接続し直す。送信スレッドだけが呼ぶ。
         internal void SendAll(byte[] buffer)
         {
-            foreach (var socket in sockets)
+            for (int i = 0; i < sockets.Length; i++)
             {
+                var socket = sockets[i];
+                if (socket == null)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    if (now < reconnectAt[i]) continue;
+                    socket = TryConnect(i, now);
+                    if (socket == null) continue;
+                }
                 try
                 {
-                    socket!.Send(buffer, 0, HeartbeatPacket.Size, SocketFlags.None);
+                    socket.Send(buffer, 0, HeartbeatPacket.Size, SocketFlags.None);
                     Interlocked.Increment(ref packetsSent);
                 }
-                catch (SocketException) { }
+                catch (SocketException)
+                {
+                    socket.Dispose();
+                    sockets[i] = null;
+                    reconnectAt[i] = Stopwatch.GetTimestamp() + ReconnectDelay;
+                }
+            }
+        }
+
+        // 宛先 i へ新しいソケットで接続する。SocketException なら未接続にして1秒後に再試行し、null を返す。
+        // それ以外の例外は投げる（構築中なら呼び出し側がソケットを閉じる）。
+        private Socket? TryConnect(int i, long now)
+        {
+            Interlocked.Increment(ref connectAttempts);
+            Socket? socket = null;
+            try
+            {
+                socket = new Socket(targets[i].AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                IgnoreConnectionReset(socket);
+                socket.Connect(targets[i]);
+                sockets[i] = socket;
+                return socket;
+            }
+            catch (SocketException)
+            {
+                socket?.Dispose();
+                sockets[i] = null;
+                reconnectAt[i] = now + ReconnectDelay;
+                return null;
+            }
+            catch
+            {
+                socket?.Dispose();
+                throw;
             }
         }
 

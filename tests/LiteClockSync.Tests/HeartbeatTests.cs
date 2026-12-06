@@ -139,6 +139,48 @@ internal static class HeartbeatTests
             Check(sender.Completion.Status == TaskStatus.RanToCompletion, "completion succeeded");
         });
 
+        Test("heartbeat sender starts and keeps sending when one target cannot be connected", () =>
+        {
+            // 経路のない文書用アドレス（RFC 3849）。接続で SocketException になる環境でだけ意味がある。
+            var unroutable = new IPEndPoint(IPAddress.Parse("2001:db8::1"), HeartbeatSender.DefaultPort);
+            string? skip = null;
+            if (!Socket.OSSupportsIPv6) skip = "IPv6 is unavailable";
+            else
+            {
+                using var probe = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+                try { probe.Connect(unroutable); skip = "Connect to [2001:db8::1] succeeded here"; }
+                catch (SocketException) { }
+            }
+            if (skip != null) { Console.WriteLine("SKIP-NOTE unroutable target: " + skip + " (checks below are vacuous)"); return; }
+
+            Socket ReceiverV6()
+            {
+                var s = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp);
+                s.Bind(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+                s.ReceiveTimeout = 200;
+                return s;
+            }
+            using var a = ReceiverV6();
+            using var b = ReceiverV6();
+            var targets = new[] { (IPEndPoint)a.LocalEndPoint!, unroutable, (IPEndPoint)b.LocalEndPoint! };
+            using var sender = HeartbeatSender.Start(targets, new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(8) });
+            var watch = Stopwatch.StartNew();
+            var seenA = new HashSet<ulong>();
+            var seenB = new HashSet<ulong>();
+            while (!seenA.Overlaps(seenB))
+            {
+                var pa = ReceiveOne(a, watch, 1000);
+                var pb = ReceiveOne(b, watch, 1000);
+                Check(pa != null && pb != null, "both reachable targets receive within 1s");
+                seenA.Add(pa!.Value.Sequence); seenB.Add(pb!.Value.Sequence);
+            }
+            // 接続できない宛先は1秒に1回まで試し直す。2.5秒で、A・B・初回の3回に、再試行がおよそ2回加わる。
+            Thread.Sleep(Math.Max(0, 2500 - (int)watch.ElapsedMilliseconds));
+            int attempts = sender.ConnectAttempts;
+            Check(attempts >= 4 && attempts <= 6, $"connect attempts {attempts}");
+            Await(b, p => true, "B still receives");
+        });
+
         Test("heartbeat sender does not allocate per packet", () =>
         {
             using var a = Receiver();

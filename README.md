@@ -16,7 +16,7 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 | Timeline | Clockの上で、再生中かどうかと再生位置、フレームレートを配る | `LiteClockSync.Timeline` / `com.liteclocksync.timeline` | 45881 |
 | Heartbeat | 機器が動いているかを知らせ合い、停止を検知する。ClockにもTimelineにも依存しない | `LiteClockSync.Heartbeat` / `com.liteclocksync.heartbeat` | 45882 |
 
-タイムコード（時:分:秒:フレーム）は、Timelineの位置の表示形式の1つです。用途の例は、Unity、C#のアプリ、Unreal Engineなどでの同期再生です。LTC／MTCを受け取って変換するアプリと組み合わせれば、LTC／MTCの再生位置をLAN内の機器へ配って同期再生する用途にも使えます。LTC同期より高精度であるという比較検証は行っていません。
+タイムコード（時:分:秒:フレーム）はTimelineの位置の表示形式の1つです。用途の例は、Unity、C#のアプリ、Unreal Engineなどでの同期再生です。LTC／MTCを受け取って変換するアプリと組み合わせれば、LTC／MTCの再生位置をLAN内の機器へ配って同期再生する用途にも使えます。LTC同期より高精度であるという比較検証は行っていません。
 
 ## 主な機能
 
@@ -213,9 +213,9 @@ Timeline層は位置を配る仕組みで、別PC間で同じフレームを表�
 
 `LiteClockSync.Heartbeat` は、機器が動いているかをLAN内で知らせ合う層です。主と予備の再生機を用意したときに、どちらかが止まったことを数フレーム以内に検知するために使います。ClockにもTimelineにも依存しないので、単独でも使えます。
 
-- 送り手（`HeartbeatSender`）は、専用のスレッドから一定間隔（既定8ms）で40バイトのUDPパケットを宛先へ送ります。宛先は複数指定できます。既定ポートはUDP `45882`です。
+- 送り手（`HeartbeatSender`）は専用のスレッドから一定間隔（既定8ms）で40バイトのUDPパケットを宛先へ送ります。宛先は複数指定できます。既定ポートはUDP `45882`です。
 - アプリは描画などの1周ごとに`Tick()`を呼び、パケットに載るカウンタ（counter）を進めます。`Tick()`は値を増やすだけで、送信も待ちもしません。`SetStatus(uint)`でアプリが自由に使う値を載せられます。
-- 受け手（`HeartbeatMonitor`）は、送信元のIPアドレスとchannelの組ごとに状態を判定し、変わると`PeerChanged`イベントを出します。
+- 受け手（`HeartbeatMonitor`）は送信元のIPアドレスとchannelの組ごとに状態を判定し、変わると`PeerChanged`イベントを出します。
 
 | 状態 | 意味 |
 |---|---|

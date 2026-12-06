@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using LiteClockSync;
 
 internal static class RedundancyTests
@@ -64,7 +67,59 @@ internal static class RedundancyTests
         return r;
     }
 
-    public static Task<int> RunAsync()
+    // ループバックのテスト用の短い設定。
+    static HostOptions FastHost(IPEndPoint? peer, bool secondary) => new HostOptions
+    {
+        Peer = peer, Secondary = secondary,
+        ProbeTime = TimeSpan.FromMilliseconds(300), PromoteAfter = TimeSpan.FromMilliseconds(300), PollInterval = TimeSpan.FromMilliseconds(40),
+    };
+
+    // 要求を1つ送り、応答の48バイトを返す。1秒で応答がなければ null。
+    static byte[]? RawReply(IPEndPoint endpoint)
+    {
+        using var udp = new UdpClient(endpoint.AddressFamily);
+        udp.Connect(endpoint);
+        udp.Client.ReceiveTimeout = 1000;
+        var request = new Packet(1, 1, 0, 1).Encode();
+        udp.Send(request, request.Length);
+        var watch = Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 1000)
+        {
+            try
+            {
+                var remote = new IPEndPoint(IPAddress.Any, 0);
+                var bytes = udp.Receive(ref remote);
+                if (bytes.Length == Packet.Size) return bytes;
+            }
+            catch (SocketException) { return null; }
+        }
+        return null;
+    }
+
+    static ulong ReplySession(byte[] reply)
+    {
+        Check(Packet.TryDecode(reply, out var p) && p.Type == 2, "valid reply");
+        return p.Session;
+    }
+
+    // ループバックの空きポートを確保して閉じる。
+    static IPEndPoint[] FreeEndpoints(int count)
+    {
+        var sockets = Enumerable.Range(0, count).Select(_ => new UdpClient(new IPEndPoint(IPAddress.Loopback, 0))).ToArray();
+        var endpoints = sockets.Select(s => (IPEndPoint)s.Client.LocalEndPoint!).ToArray();
+        foreach (var s in sockets) s.Dispose();
+        return endpoints;
+    }
+
+    static async Task Within(Task task, int milliseconds, string message)
+    {
+        Check(await Task.WhenAny(task, Task.Delay(milliseconds)) == task, message);
+        await task;
+    }
+
+    static Task WaitReady(LiteClockSyncHost host, int milliseconds = 3000) => Within(host.WaitForReadyAsync(), milliseconds, "WaitForReadyAsync timed out");
+
+    public static async Task<int> RunAsync()
     {
         passed = 0;
 
@@ -276,6 +331,155 @@ internal static class RedundancyTests
             }
         });
 
-        return Task.FromResult(passed);
+        Test("host role: rejected replies while reacquiring do not delay the fallback to Reference", () =>
+        {
+            // 自分はセッション5・時刻100。相手（セッション7・時刻500）へ移り始める。
+            var r = Reference(false, 5, 97);
+            Reply(r, 100.25, 400, 7, 0); r.Tick(100.25);
+            Check(r.Role == HostRole.Following && !r.Serving, "reacquiring");
+            // そのあとの移り先の応答は、往復0.3秒で測定として捨てられる。
+            for (int i = 2; i <= 4; i++)
+            {
+                double local = 100 + i * 0.25;
+                double peer = local - 0.15 + 400;
+                r.OnPeerReply(7, 0, local - 0.3, peer, peer, local);
+                r.Tick(local);
+            }
+            r.Tick(101.2);
+            Check(r.Role == HostRole.Following && !r.Serving, "still reacquiring 0.95 s after the last accepted reply");
+            r.Tick(101.25);
+            Check(r.Role == HostRole.Reference && r.Serving && r.Session == 5, "back to Reference session 5");
+            Near(r.Read(101.25), 101.25, 1e-9, "original series");
+        });
+
+        await AsyncTest("host without a peer answers exactly as before", async () =>
+        {
+            var any = new IPEndPoint(IPAddress.Loopback, 0);
+            foreach (var start in new Func<LiteClockSyncHost>[] { () => LiteClockSyncHost.Start(any), () => LiteClockSyncHost.Start(any, new HostOptions()) })
+            {
+                using var host = start();
+                Check(host.IsReady && host.Role == HostRole.Reference && host.Peer == null && !host.Secondary, "ready Reference");
+                Check(host.TryRead(out var seconds, out var session, out var role) && session == host.SessionId && role == HostRole.Reference && seconds >= 0, "TryRead");
+                await Within(host.WaitForReadyAsync(), 100, "already ready");
+                var reply = RawReply(host.LocalEndpoint);
+                Check(reply != null && reply[6] == 0 && reply[7] == 0, "flags 0");
+                Check(ReplySession(reply!) == host.SessionId, "session");
+            }
+            Throws<ArgumentException>(() => LiteClockSyncHost.Start(any, new HostOptions { Secondary = true }), "Secondary without a Peer");
+        });
+
+        await AsyncTest("host with an absent peer becomes Reference after ProbeTime and keeps polling", async () =>
+        {
+            var peer = FreeEndpoints(1)[0];
+            using var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), FastHost(peer, false));
+            Check(!host.IsReady && host.SessionId == 0 && host.Role == HostRole.Following, "not ready at start");
+            Throws<InvalidOperationException>(() => _ = host.Now, "Now before ready");
+            Check(!host.TryRead(out _, out _, out _), "TryRead before ready");
+            Check(RawReply(host.LocalEndpoint) == null, "no reply before ready");
+            await WaitReady(host, 2000);
+            Check(host.Role == HostRole.Reference && host.SessionId != 0, "Reference");
+            var reply = RawReply(host.LocalEndpoint);
+            Check(reply != null && reply[6] == 0 && ReplySession(reply) == host.SessionId, "Reference reply with flags 0");
+            await Task.Delay(1000);
+            Check(!host.Completion.IsCompleted, "still running");
+        });
+
+        // 次の2項目で共有する主と予備。
+        var ports = FreeEndpoints(2);
+        LiteClockSyncHost? primary = null, standby = null;
+        try
+        {
+            await AsyncTest("standby follows the primary with the same session and the Following flag", async () =>
+            {
+                primary = LiteClockSyncHost.Start(ports[0], FastHost(ports[1], false));
+                await WaitReady(primary);
+                standby = LiteClockSyncHost.Start(ports[1], FastHost(ports[0], true));
+                await WaitReady(standby);
+                Check(primary.Role == HostRole.Reference && standby.Role == HostRole.Following, "roles");
+                Check(standby.SessionId == primary.SessionId && standby.SessionId != 0, "same session");
+                var s = RawReply(standby.LocalEndpoint);
+                var p = RawReply(primary.LocalEndpoint);
+                Check(s != null && s[6] == 0x03 && ReplySession(s) == primary.SessionId, "standby flags 0x03");
+                Check(p != null && p[6] == 0x00, "primary flags 0x00");
+                // スケジューリングの遅れを避けるため数回まで測り直す。
+                double gap = double.PositiveInfinity;
+                for (int i = 0; i < 5 && gap >= 0.02; i++) gap = Math.Abs(standby.Now - primary.Now);
+                Check(gap < 0.02, $"standby is {gap} s from the primary");
+            });
+
+            await AsyncTest("standby promotes when the primary stops, and the restarted primary follows it", async () =>
+            {
+                Check(primary != null && standby != null, "setup");
+                ulong session = standby!.SessionId;
+                var changes = new ConcurrentQueue<HostRoleChangedEventArgs>();
+                standby.RoleChanged += (_, e) => changes.Enqueue(e);
+                int reading = 1;
+                string? backward = null;
+                var reader = Task.Run(() =>
+                {
+                    double previous = standby.Now;
+                    while (Volatile.Read(ref reading) == 1)
+                    {
+                        Thread.Sleep(10);
+                        double now = standby.Now;
+                        if (now < previous) backward ??= $"went backward by {previous - now} s";
+                        previous = now;
+                    }
+                });
+                await Task.Delay(100);
+                primary!.Dispose();
+                await Until(() => standby.Role == HostRole.Reference, 2000);
+                await Task.Delay(200);
+                Volatile.Write(ref reading, 0);
+                await reader;
+                Check(backward == null, backward ?? "");
+                Check(standby.SessionId == session, "session kept");
+                var list = changes.ToArray();
+                Check(list.Length == 1 && list[0].Previous == HostRole.Following && list[0].Current == HostRole.Reference &&
+                    list[0].SessionId == session && list[0].PreviousSessionId == session, $"{list.Length} RoleChanged events");
+
+                primary = LiteClockSyncHost.Start(ports[0], FastHost(ports[1], false));
+                await WaitReady(primary);
+                Check(primary.Role == HostRole.Following && primary.SessionId == session, "restarted primary follows");
+                await Task.Delay(500);
+                Check(primary.Role == HostRole.Following && standby.Role == HostRole.Reference, "roles kept");
+            });
+        }
+        finally { primary?.Dispose(); standby?.Dispose(); }
+
+        await AsyncTest("two hosts started together settle on one Reference and one session", async () =>
+        {
+            var pair = FreeEndpoints(2);
+            using var a = LiteClockSyncHost.Start(pair[0], FastHost(pair[1], false));
+            using var b = LiteClockSyncHost.Start(pair[1], FastHost(pair[0], true));
+            await Until(() => a.TryRead(out _, out var sa, out var ra) && b.TryRead(out _, out var sb, out var rb) &&
+                ra != rb && sa == sb, 5000);
+            Check(a.Role == HostRole.Reference && b.Role == HostRole.Following, "the host that is not Secondary is Reference");
+        });
+
+        await AsyncTest("host survives a throwing RoleChanged handler and Dispose from inside a handler", async () =>
+        {
+            var pair = FreeEndpoints(2);
+            using (var p = LiteClockSyncHost.Start(pair[0], FastHost(pair[1], false)))
+            {
+                await WaitReady(p);
+                using var s = LiteClockSyncHost.Start(pair[1], FastHost(pair[0], true));
+                int calls = 0;
+                s.RoleChanged += (_, e) => { Interlocked.Increment(ref calls); throw new InvalidOperationException("handler"); };
+                await WaitReady(s);
+                Check(s.Role == HostRole.Following, "standby Following");
+                p.Dispose();
+                await Until(() => s.Role == HostRole.Reference, 2000);
+                await Until(() => Volatile.Read(ref calls) == 2, 1000);
+                Check(RawReply(s.LocalEndpoint) != null, "still answering");
+                Check(!s.Completion.IsCompleted, "still running");
+            }
+
+            var alone = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), FastHost(FreeEndpoints(1)[0], false));
+            alone.RoleChanged += (sender, _) => ((LiteClockSyncHost)sender!).Dispose();
+            await Within(alone.Completion, 2000, "Completion after Dispose in a handler");
+        });
+
+        return passed;
     }
 }

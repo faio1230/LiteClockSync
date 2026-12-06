@@ -122,9 +122,9 @@ namespace LiteClockSync
             if (target != null)
             {
                 // 別のセッションIDへ移る間は、移り先の Reference の応答だけが有効。
-                if (peerFollowing || session != targetSession) return;
+                // 移り先のモデルが採用した測定だけを有効とする。捨てられる応答が続くなら promoteAfter で元の系列に戻る。
+                if (peerFollowing || session != targetSession || !target.Add(session, t1, t2, t3, t4)) return;
                 lastValid = t4;
-                target.Add(session, t1, t2, t3, t4);
                 if (!target.Ready) return;
                 ulong previousSession = model.Session;
                 model = target; target = null;

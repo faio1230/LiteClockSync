@@ -4,11 +4,11 @@
 
 [English README](README.en.md) · [MITライセンス原文](LICENSE) · [ライセンス参考訳](docs/license-ja.md)
 
-LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。初期実装 v0.1.0。
+LAN内のホストを基準に、複数のアプリケーションが共通の時間軸を使うための軽量な時刻同期ライブラリ。試作版 v0.2.0。
 
 純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。PTP・NTPの時刻交換の考え方を参考にした独自方式で、IEEE 1588・Meta SPTPとは通信互換性がありません。
 
-**試作段階です。LTC／MTCの入出力と再生タイムラインの配信は未実装です。** 現在はホスト基準の共通時計を提供します。LTC同期より高精度であるという比較検証は行っていません。
+**試作段階です。再生タイムラインの配信は `LiteClockSync.Timeline` で提供します。LTC／MTCとの変換はこのリポジトリの対象外です。** ホスト基準の共通時計と、その上で再生位置を配るタイムライン層を提供します。LTC同期より高精度であるという比較検証は行っていません。
 
 ## 主な機能
 
@@ -17,7 +17,8 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 - 48バイトの要求と48バイトの応答によるUDP時刻交換。
 - 時刻差・周波数差の推定、遅延の大きい測定の除外、段階的な位相補正。
 - 同期状態の取得と、セッションIDによるホスト再起動の検出。
-- コンソールサンプル、JSONL測定ツール、Unity UPMパッケージ。
+- タイムライン層（`LiteClockSync.Timeline`）: 共通時計の上で、再生中かどうか・位置・フレームレートを配り、各クライアントで同じタイムコードを求める。状態が変わるとホストからすぐに知らせる。
+- コンソールサンプル、タイムコードのデモ、JSONL測定ツール、Unity UPMパッケージ。
 
 ## すぐ試す
 
@@ -96,6 +97,97 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 - ホストの再起動では`SessionId`が変わり、時刻の原点も変わります。前のセッションで予定したイベントは取り消すなど、アプリ側で扱ってください。
 - PCのスリープ中に同期を維持する保証はありません。復帰時は状態を確認し、必要ならクライアントを作り直します。
 
+## タイムラインを配る
+
+`LiteClockSync.Timeline` は、共通時計の上で「いまタイムコードのどこを再生しているか」をLAN内で配る層です。LTC／MTCを使っていたLAN内の同期再生の土台として使うことを想定しています。ホストは「共通時計のこの時刻に、このフレームが始まる」という対応と、再生中かどうか、フレームレートを配ります。各クライアントは自分の共通時計の時刻からいまのフレームを計算します。
+
+時計とは別のUDPポート（既定`45881`）を使います。クライアントは既定で250msごとに問い合わせ、ホストは状態が変わると、直近3秒以内に問い合わせてきたクライアントへすぐに知らせます。詳細は[タイムライン通信仕様](docs/timeline-protocol.md)を参照してください。
+
+### デモ
+
+ホスト側（開始位置とフレームレートは省略可）:
+
+```powershell
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30
+```
+
+クライアント側（IPをホストのLAN内IPに変更）:
+
+```powershell
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.168.1.10
+```
+
+ホストは時計（UDP `45880`）とタイムライン（UDP `45881`）を同時に起動し、停止中の状態でタイムコードを表示します。`Space`で再生と停止を切り替え、`R`で開始位置へ戻り、`Q`または`Ctrl+C`で終了します。クライアントは同じ形式でタイムコードと状態を表示し、`Ctrl+C`で終了します。ホスト側のファイアウォールでは両方のポートの受信を許可してください。
+
+- フレームレートは`24`、`25`、`30`、`60`、`29.97df`（29.97fpsドロップフレーム）から選びます。既定は`30`、開始位置の既定は`01:00:00:00`です。`29.97df`では、開始位置のフレームの前の区切りに`:`と`;`のどちらも使えます。
+- キー操作にはネイティブのコンソールが必要です。入力をリダイレクトして起動すると、ホストはすぐに再生を始め、キーは読みません。
+- 出力をリダイレクトすると、1秒に1行ずつ書き出します。
+- デモは共通のタイムコードを表示するだけで、同期精度は測定しません。
+
+### C#から使う
+
+`src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj`を参照するか、後述の手順でローカルのNuGetパッケージを作成します。タイムライン層はコアの`LiteClockSyncHost`・`LiteClockSyncClient`と組み合わせて使います。
+
+```csharp
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+// ホスト側。時計のホストとタイムラインのホストを起動する。停止中・01:00:00:00から始める。
+using var clock = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Any, 45880));
+using var timeline = TimelineHost.Start(
+    clock, new IPEndPoint(IPAddress.Any, 45881), FrameRate.Fps30, startFrame: 108000);
+
+timeline.Play();   // Stop()、Locate(frame)、SetFrameRate(rate) も使える
+string timecode = Timecode.Format(timeline.CurrentFrame, timeline.FrameRate);
+```
+
+```csharp
+using System;
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+var hostIp = IPAddress.Parse("192.168.1.10");
+using var clock = LiteClockSyncClient.Connect(new IPEndPoint(hostIp, 45880));
+using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881));
+
+// イベントは通信スレッドから呼ばれる。
+timeline.StateChanged += (_, state) => Console.WriteLine($"state: {state}");
+timeline.TimelineChanged += (_, e) => Console.WriteLine($"playing: {e.Playing}, jump: {e.FrameDelta} frames");
+
+// 位置と状態を一緒に読む。位置を出せないときはfalse。例外は出さない。
+if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
+{
+    Console.WriteLine($"{position} {(position.Playing ? "PLAY" : "STOP")} {status.State}");
+}
+```
+
+終了時はタイムライン、時計の順に`Dispose`し、必要なら`Completion`を待ちます。タイムラインのホスト・クライアントは時計のホスト・クライアントを破棄しません。
+
+`Report(playing, frame, hostSecondsAtFrameStart)`は、LTC／MTCなど外部の再生系から位置を受け取る変換アプリ向けの入口です。「共通時刻`hostSecondsAtFrameStart`に`frame`が始まった」という意味で、毎フレーム呼んでかまいません。再生中かどうかが同じで、ずれが許容幅（`ReportToleranceFrames`、既定0.5フレーム）以内なら何もせず、クライアントへも知らせません。許容幅を超えたときだけ新しい状態として配ります。変換アプリ自体はこのリポジトリには含みません。
+
+`TimelineChanged`は新しい状態を採用したとき、`StateChanged`は下の状態が変わったときに発生します。どちらも通信スレッドから呼ばれます。Unityなどで画面を更新する場合は、メインスレッドへ渡してください。ハンドラーの例外は無視され、通信は続きます。`TimelineChanged`の`FrameDelta`は、同じ時刻で比べた新旧の位置の差（フレーム数）です。小さな補正か大きな移動かは利用側で判断します。
+
+### タイムラインの状態
+
+- `Acquiring`: まだ位置を出せません。共通時計が同期していない、ホスト再起動後の再取得中、またはいまの時計セッションのタイムライン状態をまだ受け取っていない状態です。
+- `Locked`: 状態を受け取っていて、最後に受けてから既定で3秒以内です。位置を出します。
+- `Freewheel`: 既定で3秒を超えてホストから状態が届いていません。最後の状態で位置を計算し続けます。位置を出します。
+- `NoSignal`: `FreewheelLimit`を設定していて、それを超えて状態が届いていません。位置を出しません。
+- `Closed`: 破棄後です。位置を出しません。
+
+`TryRead`は`Locked`と`Freewheel`のときだけtrueを返します。ホストが停止中の状態を送った場合は、クライアントの位置も止まります。信号が途切れた場合に走り続けるか止めるかは、利用するアプリが決めます。既定では上限なしで走り続けます。止める場合は次のように上限を設定します。`TimelineStatus.SecondsSinceHost`で最後に状態を受けてからの秒も読めます。
+
+```csharp
+var options = new TimelineClientOptions { FreewheelLimit = TimeSpan.FromSeconds(5) };
+using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881), options);
+```
+
+ホストが再起動すると時計のセッションが変わり、クライアントは`Acquiring`に戻って、新しい状態が届くまで位置を出しません。
+
+タイムライン層は位置を配る仕組みで、別PC間で同じフレームを表示する精度は測定していません。ループバックのテストは同一PCでの結果です。
+
 `RoundTripSeconds`は最後に採用した通信の往復遅延、`FrequencyCorrectionPpm`は推定した周波数補正、`PhaseCorrectionSeconds`はモデルが要求する位相補正量です。これらは実測の同期誤差やその上限ではありません。`AcceptedSamples` / `RejectedSamples`は時計モデルへ渡った測定の累計で、無応答・形式不正・ID不一致はこの棄却数に含みません。
 
 <a id="unity"></a>
@@ -108,6 +200,12 @@ Unity 2022.3以降を想定し、API Compatibility Levelを.NET Standard 2.1に�
 
 ```text
 https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.core
+```
+
+タイムライン層を使う場合は、コアのパッケージを先に入れてから、タイムラインのパッケージを追加します。ディスクからは`packages/com.liteclocksync.timeline/package.json`を選択し、git URLでは次のURLを使います。タイムライン層のUnity向けサンプルはまだありません。
+
+```text
+https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.timeline
 ```
 
 Package Managerから「共通時計」サンプルをインポートし、`SharedClockExample`をGameObjectに追加します。
@@ -146,7 +244,7 @@ dotnet run --project samples/LiteClockSync.Probe -c Release --no-build -- 192.16
 
 ## 対象範囲
 
-初版は信頼できるLAN向けです。認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
+初版は信頼できるLAN向けです。タイムライン層を含め、認証・暗号化・自動ホスト選出・ディスカバリー・複数ホストの合議はありません。インターネットへの公開や信頼できない参加者がいる環境は対象外です。
 
 UDPを採用し、同じ要求の再送はせず、次の測定を行います。QUICより常に高速・高精度という主張ではありません。QUIC DATAGRAMにも再送しない通信があり、暗号化・認証が必要なら検討対象になります。初版は外部ライブラリを増やさず、時刻交換を小さく保つためUDPを選んでいます。
 
@@ -154,16 +252,20 @@ UDPを採用し、同じ要求の再送はせず、次の測定を行います�
 
 - `packages/com.liteclocksync.core`: Unity UPMパッケージと共有C#ソース
 - `src/LiteClockSync`: 同じソースを.NET Standard 2.1 DLLとしてビルド
+- `packages/com.liteclocksync.timeline`: タイムライン層のUnity UPMパッケージと共有C#ソース
+- `src/LiteClockSync.Timeline`: タイムライン層のソースを.NET Standard 2.1 DLLとしてビルド
 - `samples/LiteClockSync.Console`: ホスト・クライアントのコンソールサンプル
+- `samples/LiteClockSync.Timecode`: タイムコードを再生・表示するタイムライン層のデモ
 - `samples/LiteClockSync.Probe`: 実機用のJSONL測定コマンド
 - `tests/LiteClockSync.Tests`: 外部テストパッケージ不要の検証プログラム
 - [通信仕様](docs/protocol.md)
+- [タイムライン通信仕様](docs/timeline-protocol.md)
 - [検証記録](docs/validation.md)
 - [Wi-Fi実機試験](docs/wifi-30min-results.md)
 - [開発への参加](CONTRIBUTING.md)
 - [変更履歴](CHANGELOG.md)
 
-テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LiteClockSync.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LiteClockSync -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
+テストは実行プログラム形式で、`dotnet test`ではなく上記の`dotnet run --project tests/LiteClockSync.Tests`で実行します。ローカルのNuGetパッケージは`dotnet pack src/LiteClockSync -c Release -o artifacts/packages`と`dotnet pack src/LiteClockSync.Timeline -c Release -o artifacts/packages`で作成できます。NuGet.orgへの公開は行っていません。
 
 CIではWindows・macOS・Linuxでビルド、テスト、パッケージ作成を行います。ループバックでのCI実行は、実ネットワークやUnity実機の検証を代替するものではありません。
 

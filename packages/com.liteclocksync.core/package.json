@@ -1,6 +1,6 @@
 {
   "name": "com.liteclocksync.core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Lite Clock Sync",
   "description": "LAN内のホストを基準に、デスクトップアプリケーションで共通の時間軸を使うための軽量な時刻同期ライブラリ。",
   "license": "MIT",

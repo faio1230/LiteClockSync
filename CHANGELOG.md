@@ -1,5 +1,18 @@
 # 変更履歴
 
+## 0.2.0 — タイムライン層
+
+- 共通時計の上で再生位置を配るタイムライン層`LiteClockSync.Timeline`を追加（UPMパッケージ`com.liteclocksync.timeline`、.NET Standard 2.1プロジェクト`src/LiteClockSync.Timeline`）。コアの公開APIだけを使い、コアのコードと通信形式は変更していません。
+- `FrameRate`（24・25・30・60・29.97ドロップフレームの定数と任意の分数）と、フレーム番号と`HH:MM:SS:FF`を変換する`Timecode`を追加。
+- `TimelineHost`を追加。再生・停止・位置指定・フレームレート変更と、外部の再生系の位置を許容幅つきで受け取る`Report`に対応。状態が変わると、直近3秒以内に問い合わせてきたクライアント（最大256件）へ0・10・30msの3回知らせます。
+- `TimelineClient`を追加。問い合わせと即時通知で状態を受け取り、改訂番号・時計セッション・インスタンスによる採用規則で古い状態を捨てます。`Acquiring`・`Locked`・`Freewheel`・`NoSignal`・`Closed`の状態、`FreewheelLimit`、`TimelineChanged`・`StateChanged`イベントを公開。
+- タイムラインの通信仕様（64バイト固定、先頭`LCST`、バージョン1、既定ポート45881）を[docs/timeline-protocol.md](docs/timeline-protocol.md)に記載。
+- 疑似的なタイムコードを再生するホストと、同じタイムコードを表示するクライアントのコンソールデモ`samples/LiteClockSync.Timecode`を追加。
+- タイムライン層のテスト13項目を追加（合計24項目）。ループバックでの結果は同一PCのもので、別PC間の同期精度は測定していません。
+- コアのパッケージのバージョンを0.2.0に更新。CIのパッケージ作成にタイムライン層を追加。
+
+LTC/MTCとの変換はこのリポジトリの対象外です。
+
 ## 0.1.0 — 試作版の初期実装
 
 - 純C# / .NET Standard 2.1で、ホストを基準とする共通時計のライブラリを追加。

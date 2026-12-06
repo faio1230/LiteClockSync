@@ -9,7 +9,8 @@ Lite Clock Syncは試作段階のライブラリです。不具合報告や提�
 ```sh
 dotnet build LiteClockSync.sln -c Release
 dotnet run --project tests/LiteClockSync.Tests -c Release --no-build
-dotnet pack src/LiteClockSync -c Release -o artifacts/packages
+dotnet pack src/LiteClockSync -c Release --no-build -o artifacts/packages
+dotnet pack src/LiteClockSync.Timeline -c Release --no-build -o artifacts/packages
 ```
 
 テストはコンソールプログラムのため、`dotnet test`では実行されません。通信に関する変更では、可能であれば別々のPCでホストとプローブを実行してください。実ネットワークの測定結果は、シミュレーションやループバックの結果と区別して記録します。

@@ -9,7 +9,7 @@
 
 Lite Clock Sync gives applications a shared timeline measured in seconds since a designated host started. It uses a small UDP exchange, estimates clock offset and frequency differences, and exposes a clock without changing the operating system clock.
 
-The name is provisional. This is an **experimental 0.1.0 implementation**, inspired by PTP and NTP timestamp exchange. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
+The name is provisional. This is an **experimental 0.2.0 implementation**, inspired by PTP and NTP timestamp exchange. It is **not wire-compatible with IEEE 1588, Meta SPTP, or NTP**, and is not a wrapper around Meta's Go implementation. No GPS, internet connection, or dedicated timing hardware is required.
 
 ## Features and scope
 
@@ -19,9 +19,12 @@ The name is provisional. This is an **experimental 0.1.0 implementation**, inspi
 - Offset estimation, high-delay sample rejection, frequency estimation, and gradual phase correction.
 - Acquisition, synchronized, holdover, and stopped states.
 - Host session IDs to detect restarts and timeline resets.
-- Console examples, a JSONL measurement tool, and a Unity UPM package.
+- A timeline layer (`LiteClockSync.Timeline`) that distributes play/stop state, position, and frame rate on top of the shared clock so each client can compute the same timecode. The host notifies clients as soon as the state changes.
+- Console examples, a timecode demo, a JSONL measurement tool, and Unity UPM packages.
 
-**Not implemented:** LTC/MTC decoding or output, media-timeline distribution, authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization. LTC/MTC integration is a future direction.
+Playback timeline distribution is provided by `LiteClockSync.Timeline`. Conversion from or to LTC/MTC is outside the scope of this repository.
+
+**Not implemented:** authentication, encryption, discovery, host failover, hardware timestamping, genlock, or audio sample-clock synchronization.
 
 This prototype is for trusted, small LANs. It has no internet-facing deployment model. UDP was chosen for a compact implementation; no performance superiority over QUIC is claimed.
 
@@ -105,6 +108,99 @@ await client.Completion;
 
 Time is **host-relative elapsed seconds**, not UTC. Neither `DateTime.Now` nor Unity's `Time.time` changes. Readings do not move backward within a host session. A new host instance has a new `SessionId` and a new time origin; applications must handle scheduled work from the previous session accordingly. Sleep/resume requires application-level recovery and testing.
 
+## Distribute a timeline
+
+`LiteClockSync.Timeline` distributes "which timecode is playing now" over the LAN on top of the shared clock. It is meant as the base for synchronized playback on a LAN where LTC/MTC would otherwise be used. The host distributes the mapping "this frame starts at this shared-clock time", together with the play/stop state and the frame rate. Each client computes the current frame from its own shared-clock reading.
+
+The timeline uses its own UDP port (default `45881`), separate from the clock. Clients query every 250 ms by default, and when the state changes the host notifies the clients that queried within the last three seconds right away. See the [timeline wire protocol](docs/timeline-protocol.md) (Japanese).
+
+### Demo
+
+Host (start timecode and frame rate are optional):
+
+```sh
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- host 0.0.0.0 01:00:00:00 30
+```
+
+Client (replace the example address with the host's LAN IP):
+
+```sh
+dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.168.1.10
+```
+
+The host starts both the clock (UDP `45880`) and the timeline (UDP `45881`) and shows the timecode, initially stopped. `Space` toggles play/stop, `R` returns to the start position, and `Q` or `Ctrl+C` quits. The client shows the timecode and its state in the same format; `Ctrl+C` quits. Allow inbound traffic on both ports in the host's firewall.
+
+- Frame rates: `24`, `25`, `30`, `60`, `29.97df` (29.97 fps drop frame). The default is `30`, and the default start is `01:00:00:00`. At `29.97df`, the start timecode accepts either `:` or `;` before the frames.
+- Keys need a native console. With redirected input, the host starts playing at once and keys are not read.
+- With redirected output, one line is written per second.
+- The demo shows the shared timecode; it does not measure synchronization accuracy.
+
+### Use from C#
+
+Reference `src/LiteClockSync.Timeline/LiteClockSync.Timeline.csproj`, or build a local package as described under Development. The timeline layer works together with the core `LiteClockSyncHost` and `LiteClockSyncClient`.
+
+```csharp
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+// Host: start the clock host and the timeline host, stopped at 01:00:00:00.
+using var clock = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Any, 45880));
+using var timeline = TimelineHost.Start(
+    clock, new IPEndPoint(IPAddress.Any, 45881), FrameRate.Fps30, startFrame: 108000);
+
+timeline.Play();   // Stop(), Locate(frame) and SetFrameRate(rate) are also available
+string timecode = Timecode.Format(timeline.CurrentFrame, timeline.FrameRate);
+```
+
+```csharp
+using System;
+using System.Net;
+using LiteClockSync;
+using LiteClockSync.Timeline;
+
+var hostIp = IPAddress.Parse("192.168.1.10");
+using var clock = LiteClockSyncClient.Connect(new IPEndPoint(hostIp, 45880));
+using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881));
+
+// Events are raised on the network thread.
+timeline.StateChanged += (_, state) => Console.WriteLine($"state: {state}");
+timeline.TimelineChanged += (_, e) => Console.WriteLine($"playing: {e.Playing}, jump: {e.FrameDelta} frames");
+
+// Read the position and status together. Returns false when no position is available; never throws.
+if (timeline.TryRead(out TimelinePosition position, out TimelineStatus status))
+{
+    Console.WriteLine($"{position} {(position.Playing ? "PLAY" : "STOP")} {status.State}");
+}
+```
+
+When stopping, dispose the timeline first and then the clock, and await `Completion` if needed. Timeline hosts and clients do not dispose the clock host or client.
+
+`Report(playing, frame, hostSecondsAtFrameStart)` is the entry point for converter applications that take the position from an external playback system such as LTC/MTC. It means "`frame` started at shared-clock time `hostSecondsAtFrameStart`" and may be called every frame. If the play/stop state is unchanged and the difference is within the tolerance (`ReportToleranceFrames`, 0.5 frames by default), nothing happens and clients are not notified. Only a larger difference becomes a new state. Converter applications themselves are not part of this repository.
+
+`TimelineChanged` is raised when a new state is adopted, and `StateChanged` when the state below changes. Both are raised on the network thread; in Unity or other UI code, hand the work over to the main thread. Exceptions from handlers are ignored and communication continues. `TimelineChanged.FrameDelta` is the difference between the new and old positions at the same time, in frames. Whether it is a small correction or a large jump is for the application to decide.
+
+### Timeline states
+
+| State | Meaning |
+|---|---|
+| `Acquiring` | No position yet: the shared clock is not synchronized, it is reacquiring after a host restart, or no timeline state for the current clock session has been received. |
+| `Locked` | A state has been received, most recently within three seconds by default. A position is available. |
+| `Freewheel` | No state from the host for more than three seconds by default. The position keeps being computed from the last state and is available. |
+| `NoSignal` | `FreewheelLimit` is set and no state has arrived within it. No position. |
+| `Closed` | Disposed. No position. |
+
+`TryRead` returns `true` only in `Locked` and `Freewheel`. When the host sends a stopped state, the client's position stops too. Whether to keep running or to stop when the signal is lost is up to the application; by default there is no limit and the position keeps running. To stop, set a limit as below. `TimelineStatus.SecondsSinceHost` gives the seconds since the last state was received.
+
+```csharp
+var options = new TimelineClientOptions { FreewheelLimit = TimeSpan.FromSeconds(5) };
+using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881), options);
+```
+
+When the host restarts, the clock session changes; the client returns to `Acquiring` and gives no position until a new state arrives.
+
+The timeline layer distributes positions; the accuracy with which separate computers show the same frame has not been measured. The loopback tests run on a single computer.
+
 ## Unity
 
 Target Unity 2022.3+ with the .NET Standard 2.1 API compatibility level. In Package Manager, choose **Add package from git URL**:
@@ -114,6 +210,12 @@ https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.c
 ```
 
 Alternatively, choose **Add package from disk** and select `packages/com.liteclocksync.core/package.json` in a local checkout. Import the **共通時計** (Shared Clock) sample and attach `SharedClockExample` to a GameObject. Enable `Run As Host` on one instance and configure its IP on the others.
+
+To use the timeline layer, install the core package first and then add the timeline package, either from disk (`packages/com.liteclocksync.timeline/package.json`) or with this git URL. There is no Unity sample for the timeline layer yet.
+
+```text
+https://github.com/faio1230/LiteClockSync.git?path=/packages/com.liteclocksync.timeline
+```
 
 The core does not reference Unity APIs. Unity Editor/Mono/IL2CPP deployments have not yet been validated; WebGL is not supported. A shared application clock does not synchronize display refresh or audio hardware.
 
@@ -139,13 +241,17 @@ Two Wi-Fi clients maintained a synchronized state for approximately 27 minutes a
 |---|---|
 | `packages/com.liteclocksync.core/Runtime` | Shared C# implementation and Unity assembly definition |
 | `src/LiteClockSync` | .NET Standard library project using the same sources |
+| `packages/com.liteclocksync.timeline/Runtime` | Timeline layer C# implementation and Unity assembly definition |
+| `src/LiteClockSync.Timeline` | .NET Standard library project for the timeline layer using the same sources |
 | `samples/LiteClockSync.Console` | Host/client command-line examples |
+| `samples/LiteClockSync.Timecode` | Timeline demo that plays and shows a timecode |
 | `samples/LiteClockSync.Probe` | Measurement utility |
 | `tests/LiteClockSync.Tests` | Executable test suite without an external test framework |
 
-Run tests with **`dotnet run --project tests/LiteClockSync.Tests`**, not `dotnet test`. CI builds, tests, and packs on Windows, macOS, and Linux. Loopback CI does not substitute for physical-network or Unity testing.
+Run tests with **`dotnet run --project tests/LiteClockSync.Tests`**, not `dotnet test`. Build local packages with `dotnet pack src/LiteClockSync -c Release -o artifacts/packages` and `dotnet pack src/LiteClockSync.Timeline -c Release -o artifacts/packages`. CI builds, tests, and packs on Windows, macOS, and Linux. Loopback CI does not substitute for physical-network or Unity testing.
 
 - [Wire protocol v1 — 日本語](docs/protocol.md)
+- [Timeline wire protocol v1 — 日本語](docs/timeline-protocol.md)
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 - [MIT license](LICENSE)

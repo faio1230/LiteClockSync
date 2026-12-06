@@ -371,7 +371,10 @@ internal static class RedundancyTests
         await AsyncTest("host with an absent peer becomes Reference after ProbeTime and keeps polling", async () =>
         {
             var peer = FreeEndpoints(1)[0];
-            using var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), FastHost(peer, false));
+            // RawReply は1秒で諦める。遅い実行環境でも要求が準備の前に処理されるよう、ProbeTime をそれより長くする。
+            var options = FastHost(peer, false);
+            options.ProbeTime = TimeSpan.FromMilliseconds(1500);
+            using var host = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), options);
             Check(!host.IsReady && host.SessionId == 0 && host.Role == HostRole.Following, "not ready at start");
             Throws<InvalidOperationException>(() => _ = host.Now, "Now before ready");
             Check(!host.TryRead(out _, out _, out _), "TryRead before ready");
@@ -475,7 +478,7 @@ internal static class RedundancyTests
                 Check(!s.Completion.IsCompleted, "still running");
             }
 
-            var alone = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), FastHost(FreeEndpoints(1)[0], false));
+            using var alone = LiteClockSyncHost.Start(new IPEndPoint(IPAddress.Loopback, 0), FastHost(FreeEndpoints(1)[0], false));
             alone.RoleChanged += (sender, _) => ((LiteClockSyncHost)sender!).Dispose();
             await Within(alone.Completion, 2000, "Completion after Dispose in a handler");
         });

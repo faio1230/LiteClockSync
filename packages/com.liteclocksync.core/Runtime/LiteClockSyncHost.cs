@@ -219,8 +219,10 @@ namespace LiteClockSync
         private void PollPeer()
         {
             var peer = peerSocket!;
-            // 破棄のあとに UdpClient.Client を読まないよう、先に取っておく。
-            Socket peerClient = peer.Client;
+            // UdpClient は Dispose で内部のソケットを null にするので、送受信は先に取っておいた Socket で行う。
+            Socket raw = peer.Client;
+            // 48バイトより長いデータグラムを区別できるよう1バイト多く受ける。
+            byte[] buffer = new byte[Packet.Size + 1], packet = new byte[Packet.Size];
             double interval = pollInterval.TotalSeconds;
             ulong sequence = Packet.NewId(), pendingId = 0;
             long pendingT1 = 0;
@@ -234,31 +236,36 @@ namespace LiteClockSync
                         double now = time.Seconds;
                         if (now >= nextSend)
                         {
+                            // 送信が失敗しても次の送信は PollInterval 後なので、失敗が続いても空回りしない。
                             nextSend = now + interval;
                             deadline = now + interval;
                             pendingId = unchecked(++sequence);
                             pendingT1 = time.Nanoseconds;
-                            byte[] request = new Packet(1, pendingId, 0, pendingT1).Encode();
-                            peer.Send(request, request.Length);
+                            raw.Send(new Packet(1, pendingId, 0, pendingT1).Encode());
                         }
-                        if (peerClient.Poll(TickMicroseconds, SelectMode.SelectRead))
+                        if (raw.Poll(TickMicroseconds, SelectMode.SelectRead))
                         {
-                            var remote = new IPEndPoint(peerClient.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0);
-                            byte[] bytes = peer.Receive(ref remote);
+                            int length = raw.Receive(buffer);
                             double t4 = time.Seconds;
-                            if (t4 <= deadline && Packet.TryDecode(bytes, out var reply) && reply.Type == 2 &&
-                                reply.Sequence == pendingId && reply.T1 == pendingT1)
+                            if (length != Packet.Size || t4 > deadline) continue;
+                            Buffer.BlockCopy(buffer, 0, packet, 0, Packet.Size);
+                            if (Packet.TryDecode(packet, out var reply) && reply.Type == 2 && reply.Sequence == pendingId && reply.T1 == pendingT1)
                             {
                                 pendingId = 0;
                                 lock (gate) { redundancy!.OnPeerReply(reply.Session, reply.Flags, pendingT1 / 1e9, reply.T2 / 1e9, reply.T3 / 1e9, t4); }
                             }
                         }
                     }
-                    catch (SocketException ex) when (PeerTransient(ex)) { }
-                    lock (gate)
+                    // 相手のソケットの失敗は、種類を問わず一時的なものとして捨てる（ConnectionReset、HostUnreachable、
+                    // 回線が落ちたときの NetworkDown など）。相手と通信できなくても、下の Tick で昇格と準備の判定を続ける。
+                    catch (SocketException) when (Volatile.Read(ref disposed) == 0) { }
+                    finally
                     {
-                        redundancy!.Tick(time.Seconds);
-                        while (redundancy.TryDequeue(out var kind, out var role)) pendingEvents.Add((kind, role));
+                        lock (gate)
+                        {
+                            redundancy!.Tick(time.Seconds);
+                            while (redundancy.TryDequeue(out var kind, out var role)) pendingEvents.Add((kind, role));
+                        }
                     }
                     RaisePendingEvents();
                 }
@@ -290,11 +297,6 @@ namespace LiteClockSync
         internal static bool Transient(SocketException ex) => ex.SocketErrorCode == SocketError.TimedOut ||
             ex.SocketErrorCode == SocketError.WouldBlock || ex.SocketErrorCode == SocketError.ConnectionReset ||
             ex.SocketErrorCode == SocketError.ConnectionRefused || ex.SocketErrorCode == SocketError.MessageSize;
-
-        // 相手のソケットの一時的な失敗。相手が止まっている間も問い合わせを続ける。
-        private static bool PeerTransient(SocketException ex) => ex.SocketErrorCode == SocketError.ConnectionReset ||
-            ex.SocketErrorCode == SocketError.ConnectionRefused || ex.SocketErrorCode == SocketError.HostUnreachable ||
-            ex.SocketErrorCode == SocketError.NetworkUnreachable || ex.SocketErrorCode == SocketError.TimedOut;
 
         public void Dispose()
         {

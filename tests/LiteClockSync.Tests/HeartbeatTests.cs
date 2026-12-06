@@ -488,8 +488,10 @@ internal static class HeartbeatTests
                 long disposedAt = Stopwatch.GetTimestamp();
                 sender.Dispose();
                 var lost = Next("Lost within 1 s");
+                // counterが最後に変わったのは最後のパケットより前なので、Lostの直前にStalledを経ることがある。
+                if (Is(lost.change, PeerState.Alive, PeerState.Stalled)) lost = Next("Lost after Stalled within 1 s");
                 double lostMs = (lost.at - disposedAt) * 1000.0 / Stopwatch.Frequency;
-                Check(Is(lost.change, PeerState.Alive, PeerState.Lost), "Alive -> Lost");
+                Check(lost.change.Current == PeerState.Lost && lost.change.Previous != PeerState.Lost, $"{lost.change.Previous} -> {lost.change.Current}, expected -> Lost");
                 Check(lostMs >= 130 && lostMs <= 400, $"Lost {lostMs:F1} ms after the sender stopped");
 
                 Volatile.Write(ref sender, HeartbeatSender.Start(new[] { monitor.LocalEndpoint }, senderOptions));

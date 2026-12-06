@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using LiteClockSync;
@@ -19,6 +20,9 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
 // On a terminal the line is rewritten about 30 times a second; redirected output gets one line per second.
 bool rewriteLine = !Console.IsOutputRedirected;
 var interval = TimeSpan.FromMilliseconds(rewriteLine ? 33 : 1000);
+// Redirected output: line N is due N intervals after this point, so the print time does not drift.
+var pace = Stopwatch.StartNew();
+long lineNumber = 0;
 try
 {
     if (args[0] == "host")
@@ -60,7 +64,7 @@ async Task RunHost(IPAddress ip, FrameRate rate, long startFrame)
             if (clock.Completion.IsCompleted) await clock.Completion;
             if (timeline.Completion.IsCompleted) await timeline.Completion;
             if (readKeys && HandleKeys(timeline, startFrame)) break;
-            string line = $"{Timecode.Format(timeline.CurrentFrame, rate)}  {(timeline.Playing ? "PLAY" : "STOP")}  {Label(rate)}";
+            string line = $"{Timecode.Format(timeline.CurrentFrame, rate)}  {(timeline.Playing ? "PLAY" : "STOP")}  {Label(rate)}  clients {timeline.ClientCount}";
             Show(line);
             await Delay();
         }
@@ -82,13 +86,22 @@ async Task RunClient(IPAddress ip)
         timeline = TimelineClient.Connect(clock, new IPEndPoint(ip, TimelineHost.DefaultPort));
         Console.WriteLine($"Timecode client: host {ip}, clock port {LiteClockSyncHost.DefaultPort}, timeline port {TimelineHost.DefaultPort}");
         PrintNotice();
+        var since = Stopwatch.StartNew();
+        bool synchronized = false, hinted = false;
         while (!cancel.IsCancellationRequested)
         {
             if (clock.Completion.IsCompleted) await clock.Completion;
             if (timeline.Completion.IsCompleted) await timeline.Completion;
-            string line = timeline.TryRead(out var position, out var status)
+            bool readable = timeline.TryRead(out var position, out var status);
+            synchronized |= readable;
+            string line = readable
                 ? $"{position}  {(position.Playing ? "PLAY" : "STOP")}  {status.State}  {Label(position.Rate)}"
                 : $"--:--:--:--  {status.State}";
+            if (!synchronized && !hinted && since.Elapsed >= TimeSpan.FromSeconds(5))
+            {
+                hinted = true;
+                Hint(NoSyncHint(ip, clock.Clock.Status, status));
+            }
             Show(line);
             await Delay();
         }
@@ -122,16 +135,49 @@ bool HandleKeys(TimelineHost timeline, long startFrame)
 }
 
 // The loop runs once per interval, so redirected output gets one line per pass.
+// The padding covers the longest line of either mode: host "01:00:00;00  PLAY  29.97fps DF  clients 256" (43),
+// client "01:00:00;00  PLAY  Freewheel  29.97fps DF" (41).
 void Show(string line)
 {
     if (rewriteLine) Console.Write("\r" + line.PadRight(48));
     else Console.WriteLine(line);
 }
 
+// Hints go to stderr. On a terminal the status line is ended first so the hint is not overwritten.
+void Hint(string text)
+{
+    if (rewriteLine && !Console.IsErrorRedirected) Console.WriteLine();
+    Console.Error.WriteLine(text);
+}
+
 async Task Delay()
 {
-    try { await Task.Delay(interval, cancel.Token); }
+    var wait = interval;
+    if (!rewriteLine)
+    {
+        // Wait for the next deadline that is still ahead; a missed one is skipped, not caught up.
+        lineNumber = Math.Max(lineNumber + 1, pace.Elapsed.Ticks / interval.Ticks + 1);
+        wait = TimeSpan.FromTicks(Math.Max(0, lineNumber * interval.Ticks - pace.Elapsed.Ticks));
+    }
+    try { await Task.Delay(wait, cancel.Token); }
     catch (OperationCanceledException) { }
+}
+
+// Not synchronized after 5 s. Received replies tell "nothing arrives" apart from "replies arrive but no sync yet".
+static string NoSyncHint(IPAddress ip, ClockStatus clock, TimelineStatus timeline)
+{
+    int clockPort = LiteClockSyncHost.DefaultPort, timelinePort = TimelineHost.DefaultPort;
+    bool clockReplied = clock.AcceptedSamples + clock.RejectedSamples > 0;
+    bool timelineReplied = !double.IsPositiveInfinity(timeline.SecondsSinceHost);
+    string silent = !clockReplied && !timelineReplied ? $"port {clockPort} (clock) or {timelinePort} (timeline)"
+        : !clockReplied ? $"port {clockPort} (clock)"
+        : !timelineReplied ? $"port {timelinePort} (timeline)"
+        : "";
+    if (silent.Length > 0)
+        return $"Hint: no response has been received from the host {ip} yet on UDP {silent}. " +
+            $"Check the host IP, and that the host's firewall allows inbound UDP on ports {clockPort} and {timelinePort}.";
+    return $"Hint: the host is answering, but the timecode has not synchronized after 5 s " +
+        $"(clock {clock.State}, accepted={clock.AcceptedSamples} rejected={clock.RejectedSamples}). This can happen on a slow or congested network.";
 }
 
 void PrintNotice() =>

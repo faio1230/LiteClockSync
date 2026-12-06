@@ -136,7 +136,7 @@ Client (replace the example address with the host's LAN IP):
 dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- client 192.168.1.10
 ```
 
-The host starts both the clock (UDP `45880`) and the timeline (UDP `45881`) and shows the timecode, initially stopped. `Space` toggles play/stop, `R` returns to the start position, and `Q` or `Ctrl+C` quits. The client shows the timecode and its state in the same format; `Ctrl+C` quits. Allow inbound traffic on both ports in the host's firewall.
+The host starts both the clock (UDP `45880`) and the timeline (UDP `45881`) and shows the timecode, initially stopped, followed by the number of clients that queried within the last three seconds (for example `clients 2`). `Space` toggles play/stop, `R` returns to the start position, and `Q` or `Ctrl+C` quits. The client shows the timecode and its state; `Ctrl+C` quits. If the client has not synchronized 5 seconds after starting, it prints a one-time hint to stderr to check the host IP and firewall. Allow inbound traffic on both ports in the host's firewall.
 
 - Frame rates: `24`, `25`, `30`, `60`, `29.97df` (29.97 fps drop frame). The default is `30`, and the default start is `01:00:00:00`. At `29.97df`, the start timecode accepts either `:` or `;` before the frames.
 - Keys need a native console. With redirected input, the host starts playing at once and keys are not read.

@@ -97,6 +97,8 @@ await client.Completion; // バックグラウンド処理の終了と例外を�
 - ホストの再起動では`SessionId`が変わり、時刻の原点も変わります。前のセッションで予定したイベントは取り消すなど、アプリ側で扱ってください。
 - PCのスリープ中に同期を維持する保証はありません。復帰時は状態を確認し、必要ならクライアントを作り直します。
 
+`RoundTripSeconds`は最後に採用した通信の往復遅延、`FrequencyCorrectionPpm`は推定した周波数補正、`PhaseCorrectionSeconds`はモデルが要求する位相補正量です。これらは実測の同期誤差やその上限ではありません。`AcceptedSamples` / `RejectedSamples`は時計モデルへ渡った測定の累計で、無応答・形式不正・ID不一致はこの棄却数に含みません。
+
 ## タイムラインを配る
 
 `LiteClockSync.Timeline` は、共通時計の上で「いまタイムコードのどこを再生しているか」をLAN内で配る層です。LTC／MTCを使っていたLAN内の同期再生の土台として使うことを想定しています。ホストは「共通時計のこの時刻に、このフレームが始まる」という対応と、再生中かどうか、フレームレートを配ります。各クライアントは自分の共通時計の時刻からいまのフレームを計算します。
@@ -187,8 +189,6 @@ using var timeline = TimelineClient.Connect(clock, new IPEndPoint(hostIp, 45881)
 ホストが再起動すると時計のセッションが変わり、クライアントは`Acquiring`に戻って、新しい状態が届くまで位置を出しません。
 
 タイムライン層は位置を配る仕組みで、別PC間で同じフレームを表示する精度は測定していません。ループバックのテストは同一PCでの結果です。
-
-`RoundTripSeconds`は最後に採用した通信の往復遅延、`FrequencyCorrectionPpm`は推定した周波数補正、`PhaseCorrectionSeconds`はモデルが要求する位相補正量です。これらは実測の同期誤差やその上限ではありません。`AcceptedSamples` / `RejectedSamples`は時計モデルへ渡った測定の累計で、無応答・形式不正・ID不一致はこの棄却数に含みません。
 
 <a id="unity"></a>
 

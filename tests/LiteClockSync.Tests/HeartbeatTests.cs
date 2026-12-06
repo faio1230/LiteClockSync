@@ -139,6 +139,21 @@ internal static class HeartbeatTests
             Check(sender.Completion.Status == TaskStatus.RanToCompletion, "completion succeeded");
         });
 
+        Test("heartbeat sender does not allocate per packet", () =>
+        {
+            using var a = Receiver();
+            using var b = Receiver();
+            // 送信スレッドがほとんど送らないよう1秒間隔にし、ループと同じ送信の呼び出しをこのスレッドで測る。
+            using var sender = HeartbeatSender.Start(new[] { (IPEndPoint)a.LocalEndPoint!, (IPEndPoint)b.LocalEndPoint! }, new HeartbeatSenderOptions { Interval = TimeSpan.FromSeconds(1) });
+            var buffer = new byte[HeartbeatPacket.Size];
+            new HeartbeatPacket(1, 1, 1, 0, 0, 1000).Write(buffer);
+            for (int i = 0; i < 20; i++) sender.SendAll(buffer);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 200; i++) sender.SendAll(buffer);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check(allocated == 0, $"allocated {allocated} bytes for 400 packets");
+        });
+
         Test("heartbeat sender keeps its interval", () =>
         {
             using var a = Receiver();

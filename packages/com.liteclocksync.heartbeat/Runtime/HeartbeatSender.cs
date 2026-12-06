@@ -43,8 +43,8 @@ namespace LiteClockSync.Heartbeat
         // Windowsで、送った先からICMPの到達不能が返っても、後の送信を ConnectionReset で失敗させない設定（SIO_UDP_CONNRESET）。
         private const int SioUdpConnReset = unchecked((int)0x9800000C);
 
-        private readonly IPEndPoint[] targets;
-        private readonly Socket socket;
+        // 作成に失敗した要素は null のまま。
+        private readonly Socket?[] sockets;
         private readonly ushort channel;
         private readonly ushort intervalMilliseconds;
         private readonly long intervalTicks;
@@ -66,16 +66,30 @@ namespace LiteClockSync.Heartbeat
 
         private HeartbeatSender(IPEndPoint[] targets, HeartbeatSenderOptions options)
         {
-            this.targets = targets;
             channel = options.Channel;
             // パケットには間隔をミリ秒に切り上げて載せる（1〜1000）。
             intervalMilliseconds = (ushort)Math.Max(1, (options.Interval.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
             intervalTicks = Math.Max(1, (long)Math.Round(options.Interval.Ticks * (double)Stopwatch.Frequency / TimeSpan.TicksPerSecond));
             Instance = HeartbeatPacket.NewId();
-            socket = new Socket(targets[0].AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-            IgnoreConnectionReset(socket);
-            var thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "LiteClockSync Heartbeat sender" };
-            thread.Start();
+            // 宛先ごとに接続済みのソケットを持つ。SendTo(EndPoint) は送るたびに確保するが、接続済みの Send は確保しない。
+            sockets = new Socket[targets.Length];
+            try
+            {
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    var socket = new Socket(targets[i].AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                    sockets[i] = socket;
+                    IgnoreConnectionReset(socket);
+                    socket.Connect(targets[i]);
+                }
+                var thread = new Thread(Run) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "LiteClockSync Heartbeat sender" };
+                thread.Start();
+            }
+            catch
+            {
+                CloseSockets();
+                throw;
+            }
         }
 
         /// <summary>
@@ -123,7 +137,7 @@ namespace LiteClockSync.Heartbeat
                     long woke = Stopwatch.GetTimestamp();
                     sequence++;
                     new HeartbeatPacket(channel, Instance, sequence, Counter, unchecked((uint)Volatile.Read(ref status)), intervalMilliseconds).Write(buffer);
-                    foreach (var target in targets) Send(buffer, target);
+                    SendAll(buffer);
                     // 周期は前回の予定時刻から数える。1周期以上遅れたら、詰めて連射せず、起きた時刻から取り直す。
                     due += intervalTicks;
                     if (due <= woke) due = woke + intervalTicks;
@@ -137,19 +151,28 @@ namespace LiteClockSync.Heartbeat
             finally
             {
                 PreciseWait.ReleaseCurrentThread();
-                socket.Dispose();
+                CloseSockets();
             }
         }
 
+        // 1周期分の送信。buffer の先頭40バイトを全宛先へ送る。確保はしない（テストが確かめる）。
         // 1つの宛先への失敗（落ちた宛先の ConnectionReset、HostUnreachable など）は捨て、次の宛先へ進む。
-        private void Send(byte[] buffer, IPEndPoint target)
+        internal void SendAll(byte[] buffer)
         {
-            try
+            foreach (var socket in sockets)
             {
-                socket.SendTo(buffer, 0, HeartbeatPacket.Size, SocketFlags.None, target);
-                Interlocked.Increment(ref packetsSent);
+                try
+                {
+                    socket!.Send(buffer, 0, HeartbeatPacket.Size, SocketFlags.None);
+                    Interlocked.Increment(ref packetsSent);
+                }
+                catch (SocketException) { }
             }
-            catch (SocketException) { }
+        }
+
+        private void CloseSockets()
+        {
+            foreach (var socket in sockets) socket?.Dispose();
         }
 
         // Windowsでだけ設定する。対応していない実行環境（一部のUnityなど）では、どんな例外も捨てて Send の catch に任せる。

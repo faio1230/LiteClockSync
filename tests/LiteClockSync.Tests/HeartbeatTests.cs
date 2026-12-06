@@ -209,6 +209,238 @@ internal static class HeartbeatTests
             Check(meanMs >= 4 && meanMs <= 16, $"mean interval {meanMs:F2} ms");
         });
 
+        Test("heartbeat tracker lost and recovery", () =>
+        {
+            var tracker = new PeerTracker(0.1, null);
+            var changes = new List<PeerChangedEventArgs>();
+            for (int i = 0; i < 10; i++) tracker.Receive(PeerA, Packet(0, 1, (ulong)i + 1, 0, 8), i * 0.008);
+            tracker.Evaluate(0.08, changes);
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Lost, PeerState.Alive) && !changes[0].Restarted, "first packets make the peer Alive");
+            Check(changes[0].Peer.Address.Equals(PeerA) && changes[0].Peer.Seen && changes[0].Peer.Sequence == 10, "event snapshot");
+            changes.Clear();
+            tracker.Evaluate(0.17, changes);
+            Check(changes.Count == 0, "still Alive 98 ms after the last packet");
+            tracker.Evaluate(0.18, changes);
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Alive, PeerState.Lost), "Lost 108 ms after the last packet");
+            changes.Clear();
+            tracker.Receive(PeerA, Packet(0, 1, 11, 0, 8), 0.5);
+            tracker.Evaluate(0.5, changes);
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Lost, PeerState.Alive) && !changes[0].Restarted, "recovers on the next packet");
+        });
+
+        Test("heartbeat tracker stalled and recovery", () =>
+        {
+            var tracker = new PeerTracker(0.1, 0.05);
+            var changes = new List<PeerChangedEventArgs>();
+            var seen = new List<(PeerState from, PeerState to, int ms)>();
+            ulong counter = 0;
+            for (int i = 0; i * 8 <= 400; i++)
+            {
+                int ms = i * 8;
+                // 0〜96ms は counter が進み、104〜200ms は止まり、208ms で1つ進み、そのあとパケットも止まる。
+                if (ms <= 208)
+                {
+                    if (ms <= 96 || ms == 208) counter++;
+                    tracker.Receive(PeerA, Packet(0, 1, (ulong)i + 1, counter, 8), ms / 1000.0);
+                }
+                tracker.Evaluate(ms / 1000.0, changes);
+                foreach (var c in changes) seen.Add((c.Previous, c.Current, ms));
+                changes.Clear();
+            }
+            var expected = new[]
+            {
+                (PeerState.Lost, PeerState.Alive, 0),
+                (PeerState.Alive, PeerState.Stalled, 152),   // counter は96msに止まった。144msは48ms、152msは56ms
+                (PeerState.Stalled, PeerState.Alive, 208),
+                (PeerState.Alive, PeerState.Stalled, 264),
+                (PeerState.Stalled, PeerState.Lost, 312),    // 最後のパケットは208ms。Lost が Stalled より優先する
+            };
+            Check(seen.SequenceEqual(expected), "transitions " + string.Join(", ", seen));
+        });
+
+        Test("heartbeat tracker tolerates loss and counts it", () =>
+        {
+            var tracker = new PeerTracker(0.1, 0.1);
+            var changes = new List<PeerChangedEventArgs>();
+            for (int i = 0; i < 20; i++)
+            {
+                // sequence 4〜8 の5個（40ms）を抜く。
+                if (i < 3 || i >= 8) tracker.Receive(PeerA, Packet(0, 1, (ulong)i + 1, (ulong)i, 8), i * 0.008);
+                tracker.Evaluate(i * 0.008, changes);
+            }
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Lost, PeerState.Alive), "no state change across the gap");
+            var peer = tracker.Snapshot(0.16).Single();
+            Check(peer.LostPackets == 5 && peer.Sequence == 20, $"lost packets {peer.LostPackets}");
+        });
+
+        Test("heartbeat tracker restart, expected peers, reordering and channels", () =>
+        {
+            var tracker = new PeerTracker(0.1, 0.1);
+            var changes = new List<PeerChangedEventArgs>();
+            tracker.Expect(PeerA, 0);
+            var expected = tracker.Snapshot(0).Single();
+            Check(expected.State == PeerState.Lost && !expected.Seen && expected.Instance == 0 && double.IsPositiveInfinity(expected.SecondsSinceLastPacket), "expected peer before any packet");
+            tracker.Evaluate(0, changes);
+            Check(changes.Count == 0, "Expect raises no event");
+
+            // IPv4にマップしたIPv6のアドレスも同じ相手として扱う。
+            tracker.Receive(PeerA.MapToIPv6(), Packet(0, 1, 1, 1, 8), 0.01);
+            tracker.Receive(PeerA, Packet(0, 1, 2, 2, 8), 0.02);
+            tracker.Evaluate(0.02, changes);
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Lost, PeerState.Alive) && !changes[0].Restarted, "expected peer becomes Alive");
+            Check(tracker.Snapshot(0.02).Length == 1, "mapped address is the same peer");
+            changes.Clear();
+
+            tracker.Receive(PeerA, Packet(0, 1, 1, 9, 8), 0.03);
+            tracker.Receive(PeerA, Packet(0, 1, 2, 9, 8), 0.03);
+            Check(tracker.Snapshot(0.03).Single().Sequence == 2 && tracker.Snapshot(0.03).Single().Counter == 2, "old and duplicate sequences are ignored");
+            tracker.Receive(PeerA, Packet(0, 1, 4, 3, 8), 0.04);
+            Check(tracker.Snapshot(0.04).Single().LostPackets == 1, "one packet skipped");
+
+            tracker.Receive(PeerA, Packet(0, 2, 1, 0, 8), 0.05);
+            tracker.Evaluate(0.05, changes);
+            Check(changes.Count == 1 && changes[0].Restarted && Is(changes[0], PeerState.Alive, PeerState.Alive), "restart raises one event without a state change");
+            var restarted = tracker.Snapshot(0.05).Single();
+            Check(restarted.Instance == 2 && restarted.Sequence == 1 && restarted.LostPackets == 0, "restart re-bases the peer");
+            changes.Clear();
+            tracker.Evaluate(0.051, changes);
+            Check(changes.Count == 0, "restart is reported once");
+
+            for (int i = 1; i <= 3; i++)
+            {
+                tracker.Receive(PeerA, Packet(1, 10, (ulong)i, (ulong)i, 8), 0.05 + i * 0.008);
+                tracker.Receive(PeerA, Packet(2, 20, (ulong)i, (ulong)i, 8), 0.05 + i * 0.008);
+                tracker.Receive(PeerA, Packet(0, 2, (ulong)i + 1, (ulong)i, 8), 0.05 + i * 0.008);
+                tracker.Evaluate(0.05 + i * 0.008, changes);
+            }
+            Check(changes.Count == 2 && changes.All(c => !c.Restarted && Is(c, PeerState.Lost, PeerState.Alive)), "two channels are two peers");
+            Check(changes.Select(c => c.Peer.Channel).OrderBy(c => c).SequenceEqual(new ushort[] { 1, 2 }), "channels");
+            Check(tracker.Snapshot(0.08).Length == 3, "three peers");
+
+            var crowded = new PeerTracker(0.1, null);
+            for (int i = 0; i < 300; i++) crowded.Receive(new IPAddress(new byte[] { 198, 18, (byte)(i / 256), (byte)(i % 256) }), Packet(0, 1, 1, 0, 8), 0);
+            crowded.Expect(PeerA, 0);
+            Check(crowded.Snapshot(0).Length == 256, "at most 256 peers");
+        });
+
+        Test("heartbeat tracker extends thresholds for slow senders", () =>
+        {
+            var tracker = new PeerTracker(0.1, null);
+            var changes = new List<PeerChangedEventArgs>();
+            for (int i = 0; i <= 5; i++)
+            {
+                tracker.Receive(PeerA, Packet(0, 1, (ulong)i + 1, 0, 1000), i);
+                tracker.Evaluate(i, changes);
+                tracker.Evaluate(i + 0.5, changes);
+            }
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Lost, PeerState.Alive), "Alive between packets 1 s apart");
+            changes.Clear();
+            tracker.Evaluate(5 + 2.9, changes);
+            Check(changes.Count == 0, "still Alive 2.9 s after the last packet");
+            tracker.Evaluate(5 + 3.1, changes);
+            Check(changes.Count == 1 && Is(changes[0], PeerState.Alive, PeerState.Lost), "Lost 3.1 s after the last packet");
+        });
+
+        Test("heartbeat monitor options", () =>
+        {
+            Throws<ArgumentOutOfRangeException>(() => new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(1) }, "LostAfter 1 ms");
+            Throws<ArgumentOutOfRangeException>(() => new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMinutes(2) }, "LostAfter 2 min");
+            Throws<ArgumentOutOfRangeException>(() => new HeartbeatMonitorOptions { StallAfter = TimeSpan.FromMilliseconds(1) }, "StallAfter 1 ms");
+            Throws<ArgumentOutOfRangeException>(() => new HeartbeatMonitorOptions { StallAfter = TimeSpan.FromMinutes(2) }, "StallAfter 2 min");
+            var defaults = new HeartbeatMonitorOptions { StallAfter = null };
+            Check(defaults.StallAfter == null && defaults.LostAfter == TimeSpan.FromMilliseconds(100), "defaults and disabled stall");
+            var sixty = HeartbeatMonitorOptions.ForFrameRate(60);
+            Check(Math.Abs(sixty.LostAfter.TotalMilliseconds - 50) <= 0.01 && Math.Abs(sixty.StallAfter!.Value.TotalMilliseconds - 50) <= 0.01, "60 fps");
+            var thirty = HeartbeatMonitorOptions.ForFrameRate(30);
+            Check(thirty.LostAfter == TimeSpan.FromMilliseconds(100) && thirty.StallAfter == TimeSpan.FromMilliseconds(100), "30 fps");
+            Throws<ArgumentOutOfRangeException>(() => HeartbeatMonitorOptions.ForFrameRate(0), "0 fps");
+            Throws<ArgumentOutOfRangeException>(() => HeartbeatMonitorOptions.ForFrameRate(double.NaN), "NaN fps");
+            Throws<ArgumentOutOfRangeException>(() => HeartbeatMonitorOptions.ForFrameRate(60, frames: 0), "0 frames");
+        });
+
+        Test("heartbeat monitor follows a sender over loopback", () =>
+        {
+            var monitor = HeartbeatMonitor.Start(new IPEndPoint(IPAddress.Loopback, 0),
+                new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(150), StallAfter = TimeSpan.FromMilliseconds(150) });
+            var events = new List<(PeerChangedEventArgs change, long at)>();
+            monitor.PeerChanged += (_, _) => throw new InvalidOperationException("a failing handler must not stop the monitor");
+            monitor.PeerChanged += (_, e) => { lock (events) events.Add((e, Stopwatch.GetTimestamp())); };
+            int next = 0;
+            (PeerChangedEventArgs change, long at) Next(string message)
+            {
+                var watch = Stopwatch.StartNew();
+                while (true)
+                {
+                    lock (events) if (events.Count > next) return events[next++];
+                    Check(watch.ElapsedMilliseconds < 1000, message);
+                    Thread.Sleep(1);
+                }
+            }
+
+            var senderOptions = new HeartbeatSenderOptions { Interval = TimeSpan.FromMilliseconds(8), Channel = 3 };
+            var sender = HeartbeatSender.Start(new[] { monitor.LocalEndpoint }, senderOptions);
+            bool ticking = true, running = true;
+            var ticker = new Thread(() =>
+            {
+                while (Volatile.Read(ref running))
+                {
+                    if (Volatile.Read(ref ticking)) Volatile.Read(ref sender).Tick();
+                    Thread.Sleep(5);
+                }
+            }) { IsBackground = true };
+            ticker.Start();
+            try
+            {
+                var first = Next("Alive within 1 s").change;
+                Check(Is(first, PeerState.Lost, PeerState.Alive) && !first.Restarted, "Lost -> Alive");
+                Check(first.Peer.Address.Equals(IPAddress.Loopback) && first.Peer.Channel == 3 && first.Peer.Instance == sender.Instance, "peer identity");
+
+                Volatile.Write(ref ticking, false);
+                Check(Is(Next("Stalled within 1 s").change, PeerState.Alive, PeerState.Stalled), "Alive -> Stalled");
+                Volatile.Write(ref ticking, true);
+                Check(Is(Next("Alive again within 1 s").change, PeerState.Stalled, PeerState.Alive), "Stalled -> Alive");
+
+                long disposedAt = Stopwatch.GetTimestamp();
+                sender.Dispose();
+                var lost = Next("Lost within 1 s");
+                double lostMs = (lost.at - disposedAt) * 1000.0 / Stopwatch.Frequency;
+                Check(Is(lost.change, PeerState.Alive, PeerState.Lost), "Alive -> Lost");
+                Check(lostMs >= 130 && lostMs <= 400, $"Lost {lostMs:F1} ms after the sender stopped");
+
+                Volatile.Write(ref sender, HeartbeatSender.Start(new[] { monitor.LocalEndpoint }, senderOptions));
+                var back = Next("Alive after restart within 1 s").change;
+                Check(Is(back, PeerState.Lost, PeerState.Alive) && back.Restarted && back.Peer.Instance == sender.Instance, "Lost -> Alive with Restarted");
+
+                Thread.Sleep(100);
+                var peers = monitor.Peers;
+                Check(peers.Count == 1 && peers[0].State == PeerState.Alive, "one Alive peer");
+                ulong counter = peers[0].Counter;
+                Thread.Sleep(100);
+                Check(monitor.Peers[0].Counter > counter, "counter advances");
+                lock (events) Check(events.Count == next, "no unexpected events: " + string.Join(", ", events.Skip(next).Select(e => $"{e.change.Previous}->{e.change.Current}")));
+            }
+            finally
+            {
+                Volatile.Write(ref running, false);
+                ticker.Join();
+                sender.Dispose();
+                monitor.Dispose();
+                monitor.Dispose();
+            }
+            Check(monitor.Completion.Wait(2000), "completion finishes");
+            Check(monitor.Completion.Status == TaskStatus.RanToCompletion, "completion succeeded");
+            Check(monitor.Peers.Count == 1, "Peers keeps the last snapshot after Dispose");
+        });
+
         return Task.FromResult(passed);
     }
+
+    // 文書用のアドレス（RFC 5737）。
+    static readonly IPAddress PeerA = IPAddress.Parse("192.0.2.10");
+
+    static HeartbeatPacket Packet(ushort channel, ulong instance, ulong sequence, ulong counter, ushort intervalMilliseconds)
+        => new HeartbeatPacket(channel, instance, sequence, counter, 0, intervalMilliseconds);
+
+    static bool Is(PeerChangedEventArgs change, PeerState previous, PeerState current)
+        => change.Previous == previous && change.Current == current;
 }

@@ -321,7 +321,7 @@ An application that does not call `Tick()` sets `StallAfter` to `null` to turn `
 var options = new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(100), StallAfter = null };
 ```
 
-`PeerChanged` is raised on the evaluation thread; in Unity or other UI code, hand the work over to the main thread. Exceptions from handlers are ignored and evaluation continues. When stopping, call `Dispose` and await `Completion` if needed. See the [Heartbeat wire protocol](docs/heartbeat-protocol.md) (Japanese) for recommended values, the load estimate, and the values measured on the development computer.
+`PeerChanged` is raised on the evaluation thread; in Unity or other UI code, hand the work over to the main thread. Exceptions from handlers are ignored and evaluation continues. When stopping, call `Dispose` and await `Completion` if needed. `Dispose` does not wait for the evaluation thread to finish, so a few events can still arrive just after `Dispose`. See the [Heartbeat wire protocol](docs/heartbeat-protocol.md) (Japanese) for recommended values, the load estimate, and the values measured on the development computer.
 
 ### Heartbeat limits
 

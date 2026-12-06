@@ -62,9 +62,10 @@ channel、counter、statusはどの値でも受け付ける。
 以下は受け手の実装（`HeartbeatMonitor`）の動作である。
 
 - 待ち受けるエンドポイントを1つ開き、送信元のIPアドレスとchannelの組ごとに相手を覚える。IPv4にマップしたIPv6のアドレスはIPv4のアドレスとして扱う。覚える相手は最大256件で、超えた相手は無視する。
+- 受信は専用のスレッドが行い、パケットごとにメモリを確保しない（使い回す `SocketAsyncEventArgs` 1つで受ける）。
 - 同じinstanceで、sequenceが前に受けた値以下のパケットは捨てる（順序の入れ替わりと重複）。sequenceが飛んだ数は欠落したパケット数（`LostPackets`）に足す。
 - instanceの違うパケットが届いたら、相手が起動し直したとみなし、sequence、counter、欠落数の起点を取り直す。
-- counterが前のパケットと違えば、そのパケットを受けた時刻を「counterが変わった時刻」にする。最初のパケット（と起動し直した後の最初のパケット）では、その時刻を起点にする。
+- counterが前のパケットと違えば、そのパケットを受けた時刻を「counterが変わった時刻」にする。最初のパケット（と起動し直した後の最初のパケット）では、その時刻を起点にする。最後のパケットから実効の `LostAfter` を超えて間が空いた後のパケットでも、起点を取り直す。送り手のプロセスごと止まっていた場合、戻って最初のパケットは止まる前と同じcounterを運ぶが、これで `Stalled` にはしない。
 
 判定は専用のスレッドが2msごとに行う。この待ちはスピンしない（期限を少し過ぎて起きることがある）。実効のしきい値は、設定した値と、相手がパケットで知らせてきたintervalの3倍の、長いほうである。
 
@@ -84,7 +85,7 @@ channel、counter、statusはどの値でも受け付ける。
 - 状態が変わると `PeerChanged` を出す。引数は相手のスナップショット（`Peer`）、前の状態（`Previous`）、新しい状態（`Current`）、起動し直しの印（`Restarted`）である。
 - 相手が起動し直したときは、状態が変わらなくても `Restarted` を付けた `PeerChanged` を1回出す。このとき `Current` は `Previous` と同じことがある。
 - `Expect` で登録した相手は、最初のパケットが届くまで `Lost`（`Seen` がfalse）として一覧に載り、イベントは出さない。最初のパケットで `Lost` から `Alive` への `PeerChanged` が出る。
-- `PeerChanged` は判定スレッドから、ロックの外で呼ぶ。ハンドラーが投げた例外は捨て、判定は続ける。ハンドラーが長く止まると、その間の判定が遅れる。
+- `PeerChanged` は判定スレッドから、ロックの外で呼ぶ。ハンドラーが投げた例外は捨て、判定は続ける。ハンドラーが長く止まると、その間の判定が遅れる。`Dispose` は判定スレッドの終わりを待たないので、`Dispose` の直後にいくつか届くことがある。
 - `Peers` は全相手のスナップショットを加わった順に返す。状態は判定スレッドが最後に決めたもので、新しい相手は最大1判定周期（2ms）の間 `Lost` のまま見えることがある。`Dispose` した後は、`Dispose` した時点のスナップショットを返す。
 - ライブラリは切り替えも復帰も自動では行わない。`Lost` から `Alive` に戻ったことも、イベントで知らせるだけである。
 
@@ -98,7 +99,7 @@ channel、counter、statusはどの値でも受け付ける。
 | 送り手 | `Channel` | 0 | uint16 |
 | 受け手 | `LostAfter` | 100ms | 3ms〜1分 |
 | 受け手 | `StallAfter` | 100ms | 3ms〜1分、またはnull（無効） |
-| 両方 | ポート | 45882（`HeartbeatSender.DefaultPort`） | 任意 |
+| 送り手の宛先・受け手の待ち受け | ポート | 慣例で45882（`HeartbeatSender.DefaultPort`） | 任意 |
 
 100msは30fpsの3フレーム分である。`HeartbeatMonitorOptions.ForFrameRate(framesPerSecond, frames = 3)` は、`LostAfter` と `StallAfter` をどちらも `frames / framesPerSecond` 秒にする。`ForFrameRate(60)` なら両方とも50msになる。
 

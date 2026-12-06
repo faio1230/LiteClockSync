@@ -8,7 +8,7 @@ LAN内のホストを基準に、複数のアプリケーションが共通の�
 
 純C# / .NET Standard 2.1。Windows・macOSのデスクトップアプリとUnityで共有する設計です。GPS、インターネット、専用NIC、OS時計の変更は必要ありません。時刻の交換にはNTPやPTPでも使われている4つのタイムスタンプによる往復測定を使います。
 
-**試作段階です。** Lite Clock Sync（LCS）は次の3つの層からなります。層の名前は英語で書きます。
+**試作段階です。** Lite Clock Sync（LCS）は次の3つの層からなります。
 
 | 層 | 役割 | 名前空間 / UPMパッケージ | 既定のUDPポート |
 |---|---|---|---|
@@ -308,7 +308,7 @@ using var monitor = HeartbeatMonitor.Start(
 var options = new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMilliseconds(100), StallAfter = null };
 ```
 
-`PeerChanged`は判定スレッドから呼ばれます。Unityなどで画面を更新する場合は、メインスレッドへ渡してください。ハンドラーの例外は無視され、判定は続きます。終了時は`Dispose`し、必要なら`Completion`を待ちます。推奨値の表、負荷の見積もり、この開発PCでの実測は[Heartbeat通信仕様](docs/heartbeat-protocol.md)を参照してください。
+`PeerChanged`は判定スレッドから呼ばれます。Unityなどで画面を更新する場合は、メインスレッドへ渡してください。ハンドラーの例外は無視され、判定は続きます。終了時は`Dispose`し、必要なら`Completion`を待ちます。`Dispose`は判定スレッドの終わりを待たないので、`Dispose`の直後にイベントがいくつか届くことがあります。推奨値の表、負荷の見積もり、この開発PCでの実測は[Heartbeat通信仕様](docs/heartbeat-protocol.md)を参照してください。
 
 ### Heartbeatの限界
 

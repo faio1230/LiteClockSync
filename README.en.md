@@ -53,6 +53,12 @@ dotnet run --project samples/LiteClockSync.Console -c Release --no-build -- clie
 
 Use `127.0.0.1` for a same-machine check. The default port is UDP **45880**, a configurable project default, not an assigned standard port. Allow inbound traffic to the host from the intended clients in its firewall. Running the console example without arguments starts an IPv4 host on all interfaces.
 
+On Windows, the host may not work until its firewall allows inbound traffic. If another computer can ping the host but stays in `Acquiring`, check this first. With `dotnet run`, the process is the sample's own executable (for example `LiteClockSync.Console.exe`), not `dotnet.exe`, and Windows asks on first start whether to allow it; if nobody answers, inbound traffic is blocked. On a computer where `dotnet.exe` is already allowed, starting the built DLL as below makes the process `dotnet.exe`, and it receives traffic as is.
+
+```powershell
+dotnet samples/LiteClockSync.Console/bin/Release/net8.0/LiteClockSync.Console.dll
+```
+
 ## Use from C#
 
 Reference `src/LiteClockSync/LiteClockSync.csproj`, or build a local package with `dotnet pack src/LiteClockSync -c Release -o artifacts/packages`. No NuGet.org release is assumed by these instructions.

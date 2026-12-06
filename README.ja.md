@@ -45,6 +45,12 @@ dotnet run --project samples/LiteClockSync.Console -c Release --no-build -- clie
 
 同一PCなら`127.0.0.1`で試せます。サンプルを引数なしで起動すると、全IPv4インターフェースで待ち受けるホストになります。UDPポートは既定で`45880`。これはこのプロジェクトの暫定値で、IANA割当済みの専用ポートではありません。ポートは変更できます。ホスト側のファイアウォールは、使うネットワーク・相手に限定して受信を許可してください。
 
+Windowsでは、ホスト側のファイアウォールで受信を許可していないと動かないことがあります。別のPCからpingは通るのに`Acquiring`のまま同期しないときは、まずこれを確かめてください。`dotnet run`で起動すると、プロセスは`dotnet.exe`ではなくサンプルの実行ファイル（`LiteClockSync.Console.exe`など）になり、初回に受信を許可するかの確認が出ます。この確認に答えないと受信がブロックされます。`dotnet.exe`の受信をすでに許可しているPCでは、ビルド後に次のようにDLLを指定して起動すると、プロセスが`dotnet.exe`になり、そのまま受信できます。
+
+```powershell
+dotnet samples/LiteClockSync.Console/bin/Release/net8.0/LiteClockSync.Console.dll
+```
+
 ## C#から使う
 
 `src/LiteClockSync/LiteClockSync.csproj`をプロジェクトから参照するか、後述の手順でローカルのNuGetパッケージを作成して使います。

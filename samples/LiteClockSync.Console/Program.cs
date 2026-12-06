@@ -44,12 +44,23 @@ try
     {
         using var client = LiteClockSyncClient.Connect(endpoint);
         Console.WriteLine($"Connecting to {endpoint}...");
+        var since = System.Diagnostics.Stopwatch.StartNew();
+        bool synchronized = false, hinted = false;
         try
         {
             while (!cancel.IsCancellationRequested)
             {
                 if (client.Completion.IsCompleted) await client.Completion;
                 var s = client.Clock.Status;
+                synchronized |= s.State == SyncState.Synchronized;
+                if (!synchronized && !hinted && since.Elapsed >= TimeSpan.FromSeconds(5))
+                {
+                    // Counted replies tell "nothing arrives" apart from "replies arrive but no sync yet".
+                    hinted = true;
+                    Console.Error.WriteLine(s.AcceptedSamples + s.RejectedSamples == 0
+                        ? $"Hint: no response has been received from the host {ip} yet on UDP port {port}. Check the host IP and port, and that the host's firewall allows inbound UDP on port {port}."
+                        : $"Hint: the host is answering, but the clock has not synchronized after 5 s (accepted={s.AcceptedSamples} rejected={s.RejectedSamples}). This can happen on a slow or congested network.");
+                }
                 string now;
                 // A host restart can invalidate the clock between Status and Now.
                 try { now = client.Clock.Now.ToString("F6") + "s"; }

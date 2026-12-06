@@ -38,6 +38,7 @@ try
     var watch = Stopwatch.StartNew();
     var rtts = new List<double>();
     double? firstSync = null;
+    bool hinted = false;
     long accepted = 0;
     int holdoverTransitions = 0, sessionChanges = 0;
     ulong lastSession = 0;
@@ -57,6 +58,14 @@ try
             if (previous == SyncState.Synchronized) synchronizedSeconds += elapsed - lastTick;
             if (previous == SyncState.Holdover) holdoverSeconds += elapsed - lastTick;
             if (s.State == SyncState.Synchronized && firstSync == null) firstSync = elapsed;
+            if (firstSync == null && !hinted && elapsed >= 5)
+            {
+                // stderr only, so the JSON Lines output stays intact. Counted replies tell "nothing arrives" apart from "no sync yet".
+                hinted = true;
+                Console.Error.WriteLine(s.AcceptedSamples + s.RejectedSamples == 0
+                    ? $"Hint: no response has been received from the host {address} yet on UDP port {port}. Check the host IP and port, and that the host's firewall allows inbound UDP on port {port}."
+                    : $"Hint: the host is answering, but the clock has not synchronized after 5 s (accepted={s.AcceptedSamples} rejected={s.RejectedSamples}). This can happen on a slow or congested network.");
+            }
             if (s.State == SyncState.Holdover && previous != SyncState.Holdover) holdoverTransitions++;
             if (s.SessionId != 0 && s.SessionId != lastSession)
             { if (lastSession != 0) sessionChanges++; lastSession = s.SessionId; }
@@ -89,8 +98,9 @@ try
         synchronizedSeconds, holdoverSeconds, holdoverTransitions, sessionChanges, accepted = final.AcceptedSamples, rejected = final.RejectedSamples,
         observedAcceptedSamples = rtts.Count, acceptedRttP50Ms = Percentile(.5), acceptedRttP95Ms = Percentile(.95), acceptedRttP99Ms = Percentile(.99),
         acceptedRttMaxMs = Percentile(1), maxModelPhaseCorrectionMs = maxPhaseMs, independentlyMeasuredAccuracy = false });
+    static string Value(double? value, string unit) => value.HasValue ? value.Value.ToString("F2") + unit : "n/a";
     if (log != null)
-        Console.WriteLine($"Finished. First sync={firstSync?.ToString("F2") ?? "none"}s, RTT p50={Percentile(.5):F2}ms p99={Percentile(.99):F2}ms, holdover={holdoverSeconds:F1}s ({holdoverTransitions} transitions).\nThis is not an independent accuracy measurement.");
+        Console.WriteLine($"Finished. First sync={(firstSync.HasValue ? Value(firstSync, "s") : "none")}, RTT p50={Value(Percentile(.5), "ms")} p99={Value(Percentile(.99), "ms")}, holdover={holdoverSeconds:F1}s ({holdoverTransitions} transitions).\nThis is not an independent accuracy measurement.");
     return firstSync.HasValue ? 0 : 2;
 }
 catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }

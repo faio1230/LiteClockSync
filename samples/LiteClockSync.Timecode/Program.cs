@@ -78,7 +78,7 @@ async Task RunHost(IPAddress ip, FrameRate rate, long startFrame, IPAddress? pee
         if (peer != null)
         {
             lineWidth = 72;
-            Console.WriteLine($"Peer host: {peer} ({(secondary ? "secondary" : "primary")}). Looking for the peer before serving.");
+            Console.WriteLine($"Peer host: {peer}. This host is {(secondary ? "secondary" : "primary")}. Looking for the peer before serving.");
             clock.RoleChanged += (_, e) => events.Enqueue(e.IsFirst
                 ? $"Role: {e.Current}."
                 : e.Previous == e.Current ? $"Role: {e.Current}, clock session changed." : $"Role: {e.Previous} -> {e.Current}.");

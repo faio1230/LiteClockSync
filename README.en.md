@@ -333,7 +333,7 @@ dotnet run --project samples/LiteClockSync.Timecode -c Release --no-build -- cli
 - Clients connected to the backup host carry the synchronization error between the backup and the primary in addition to their own.
 - Clients of 0.2.0 and earlier cannot use a `Following` host or the secondary host. They can still talk to the primary host while it is `Reference`.
 - Three or more hosts, automatic host discovery, and authentication are out of scope.
-- The failover tests run on loopback on a single computer. Failover time and accuracy between separate computers, and behavior in Unity, have not been checked.
+- The failover tests run on loopback on a single computer. Between separate computers, failover was measured only four times, by stopping the host process (see [validation](docs/validation.md)). Unplugging a cable, agreement between clients after a failover, and behavior in Unity have not been checked.
 
 ## Heartbeat: detect a stopped device
 
@@ -443,7 +443,7 @@ var options = new HeartbeatMonitorOptions { LostAfter = TimeSpan.FromMillisecond
 - Shorter thresholds make false detections from short OS pauses or garbage collection more likely.
 - False detections increase on Wi-Fi. We recommend wired connections for watched devices.
 - There is no authentication. It is meant for trusted LANs.
-- The loopback tests run on a single computer. Detection time between separate computers and on real hardware has not been measured.
+- The loopback tests run on a single computer. Detection time between separate computers was measured only once, with two senders on Wi-Fi (see [validation](docs/validation.md)).
 
 ## Unity
 
